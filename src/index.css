@@ -32,6 +32,7 @@
   --sq-last: rgba(31, 84, 56, 0.28);
   --eval-white: #fdfcf9;
   --eval-black: #24201c;
+  --flip-shadow: rgba(26, 23, 20, 0.28);
 }
 
 :root[data-accent="classic-amber"] {
@@ -87,6 +88,7 @@
   --sq-last: rgba(47, 122, 83, 0.36);
   --eval-white: #e8e3da;
   --eval-black: #0f0e0c;
+  --flip-shadow: rgba(0, 0, 0, 0.56);
 }
 
 .dark[data-accent="classic-amber"] {
@@ -316,37 +318,97 @@ body {
   animation: pageSlideFromLeft 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
+.board-flip-stage {
+  perspective: 1400px;
+}
+
 @keyframes boardFlipOut {
   0% {
-    transform: perspective(1200px) rotateY(0deg) scale(1);
+    transform: translate3d(0, 0, 0) rotateY(0deg) scale(1);
     opacity: 1;
+    filter: drop-shadow(0 0 0 rgba(0, 0, 0, 0));
+  }
+  28% {
+    transform: translate3d(0, -6px, 0) rotateY(14deg) scale(1.022);
+    opacity: 0.98;
+    filter: drop-shadow(0 18px 26px var(--flip-shadow));
   }
   100% {
-    transform: perspective(1200px) rotateY(90deg) scale(0.95);
-    opacity: 0.72;
+    transform: translate3d(0, -10px, 0) rotateY(88deg) scale(0.955);
+    opacity: 0.78;
+    filter: drop-shadow(0 24px 32px var(--flip-shadow));
   }
 }
 
 @keyframes boardFlipIn {
   0% {
-    transform: perspective(1200px) rotateY(-90deg) scale(0.95);
-    opacity: 0.72;
+    transform: translate3d(0, -10px, 0) rotateY(-88deg) scale(0.955);
+    opacity: 0.78;
+    filter: drop-shadow(0 24px 32px var(--flip-shadow));
+  }
+  68% {
+    transform: translate3d(0, -2px, 0) rotateY(2.8deg) scale(1.01);
+    opacity: 1;
+    filter: drop-shadow(0 10px 18px var(--flip-shadow));
   }
   100% {
-    transform: perspective(1200px) rotateY(0deg) scale(1);
+    transform: translate3d(0, 0, 0) rotateY(0deg) scale(1);
     opacity: 1;
+    filter: drop-shadow(0 0 0 rgba(0, 0, 0, 0));
+  }
+}
+
+@keyframes boardFlipShadowOut {
+  0% {
+    opacity: 0;
+    transform: scaleX(0.92) scaleY(0.8);
+  }
+  40% {
+    opacity: 0.55;
+    transform: scaleX(1.02) scaleY(1.08);
+  }
+  100% {
+    opacity: 0.72;
+    transform: scaleX(0.42) scaleY(1.15);
+  }
+}
+
+@keyframes boardFlipShadowIn {
+  0% {
+    opacity: 0.72;
+    transform: scaleX(0.42) scaleY(1.15);
+  }
+  65% {
+    opacity: 0.42;
+    transform: scaleX(1.02) scaleY(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scaleX(0.92) scaleY(0.8);
   }
 }
 
 .board-flip-out {
-  animation: boardFlipOut 190ms cubic-bezier(0.55, 0, 1, 0.45) forwards;
+  animation: boardFlipOut 350ms cubic-bezier(0.45, 0, 0.75, 0.4) forwards;
   transform-style: preserve-3d;
-  will-change: transform, opacity;
+  backface-visibility: hidden;
+  will-change: transform, opacity, filter;
 }
 
 .board-flip-in {
-  animation: boardFlipIn 230ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: boardFlipIn 400ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
   transform-style: preserve-3d;
+  backface-visibility: hidden;
+  will-change: transform, opacity, filter;
+}
+
+.board-flip-shadow-out {
+  animation: boardFlipShadowOut 350ms cubic-bezier(0.45, 0, 0.75, 0.4) forwards;
+  will-change: transform, opacity;
+}
+
+.board-flip-shadow-in {
+  animation: boardFlipShadowIn 400ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
   will-change: transform, opacity;
 }
 

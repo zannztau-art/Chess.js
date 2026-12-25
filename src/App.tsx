@@ -46,6 +46,7 @@ import {
 } from './lib/deniaEngine';
 import { getAvatarGlyph } from './lib/profileService';
 import { TemplateSwitcher } from './components/TemplateSwitcher';
+import { FlipBoardStage } from './components/FlipBoardStage';
 import {
   DEFAULT_TEMPLATE_ID,
   isValidTemplateId,
@@ -115,9 +116,7 @@ function AppContent() {
   // Version counter triggers React re-renders cleanly after mutating gameRef
   const [boardVersion, setBoardVersion] = useState(0);
   const [flipped, setFlipped] = useState(false);
-  const [flipPhase, setFlipPhase] = useState<'idle' | 'out' | 'in'>('idle');
-  const flipTimerRef = useRef<number | null>(null);
-  const flipSettleTimerRef = useRef<number | null>(null);
+  const [isBoardFlipping, setIsBoardFlipping] = useState(false);
   const [gameMode, setGameMode] = useState<GameMode>('sandbox');
   const [bossDenia, setBossDenia] = useState(false);
   const [deniaDialogEvent, setDeniaDialogEvent] = useState<DeniaDialogEvent>('start');
@@ -233,8 +232,6 @@ function AppContent() {
   useEffect(() => {
     return () => {
       if (aiTimerRef.current) window.clearTimeout(aiTimerRef.current);
-      if (flipTimerRef.current) window.clearTimeout(flipTimerRef.current);
-      if (flipSettleTimerRef.current) window.clearTimeout(flipSettleTimerRef.current);
       chatAbortRef.current?.abort();
     };
   }, []);
@@ -249,18 +246,9 @@ function AppContent() {
   }, []);
 
   const handleFlipBoard = useCallback(() => {
-    if (flipPhase !== 'idle') return;
-    setFlipPhase('out');
-    if (flipTimerRef.current) window.clearTimeout(flipTimerRef.current);
-    if (flipSettleTimerRef.current) window.clearTimeout(flipSettleTimerRef.current);
-    flipTimerRef.current = window.setTimeout(() => {
-      setFlipped((f) => !f);
-      setFlipPhase('in');
-      flipSettleTimerRef.current = window.setTimeout(() => {
-        setFlipPhase('idle');
-      }, 240);
-    }, 190);
-  }, [flipPhase]);
+    if (isBoardFlipping) return;
+    setFlipped((f) => !f);
+  }, [isBoardFlipping]);
 
   const bump = useCallback(() => setBoardVersion((v) => v + 1), []);
 
@@ -1088,11 +1076,14 @@ function AppContent() {
                 <button
                   type="button"
                   onClick={handleFlipBoard}
-                  disabled={isAnimating || flipPhase !== 'idle'}
+                  disabled={isAnimating || isBoardFlipping}
                   aria-label={t('flipBtn')}
                   className="inline-flex min-h-[40px] items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-3 text-xs font-semibold text-[var(--ink-main)] hover:bg-[var(--bg-inset)] disabled:opacity-50"
                 >
-                  <ArrowUpDown className={`h-3.5 w-3.5 transition-transform duration-300 ${flipped ? 'rotate-180' : ''}`} aria-hidden="true" />
+                  <ArrowUpDown
+                    className={`h-3.5 w-3.5 transition-transform duration-500 ${flipped ? 'rotate-180' : ''}`}
+                    aria-hidden="true"
+                  />
                   {t('flipBtn')}
                 </button>
                 <button
@@ -1224,34 +1215,28 @@ function AppContent() {
             <div className="grid grid-cols-1 items-start gap-7 lg:grid-cols-[minmax(0,532px)_minmax(0,1fr)]">
               {/* Left: Chess board stage */}
               <section aria-label="Papan catur dan batang evaluasi" className="lg:sticky lg:top-24">
-                <div
-                  className={
-                    flipPhase === 'out'
-                      ? 'board-flip-out'
-                      : flipPhase === 'in'
-                        ? 'board-flip-in'
-                        : ''
-                  }
-                >
-                  <ChessBoard
-                    board={board}
-                    turn={turn}
-                    flipped={flipped}
-                    gameMode={gameMode}
-                    selectedSquare={selectedSquare}
-                    legalTargets={legalTargets}
-                    lastMove={lastMove}
-                    inCheck={inCheck}
-                    isGameOver={isGameOver}
-                    isBusy={isBusy}
-                    isHumanTurn={isHumanTurn}
-                    evalLabel={evalLabel}
-                    evalPercent={evalPercent}
-                    activeAnimation={activeAnim}
-                    onSquareClick={handleSquareClick}
-                    onPieceDrop={attemptBoardMove}
-                  />
-                </div>
+                <FlipBoardStage flipped={flipped} onFlippingChange={setIsBoardFlipping}>
+                  {(displayFlipped, isFlipping) => (
+                    <ChessBoard
+                      board={board}
+                      turn={turn}
+                      flipped={displayFlipped}
+                      gameMode={gameMode}
+                      selectedSquare={selectedSquare}
+                      legalTargets={legalTargets}
+                      lastMove={lastMove}
+                      inCheck={inCheck}
+                      isGameOver={isGameOver}
+                      isBusy={isBusy || isFlipping}
+                      isHumanTurn={isHumanTurn}
+                      evalLabel={evalLabel}
+                      evalPercent={evalPercent}
+                      activeAnimation={activeAnim}
+                      onSquareClick={handleSquareClick}
+                      onPieceDrop={attemptBoardMove}
+                    />
+                  )}
+                </FlipBoardStage>
               </section>
 
               {/* Right: Status + tabbed panels matching Android bottom navigation */}

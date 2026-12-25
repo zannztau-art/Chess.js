@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Chess, type Move, type PieceSymbol, type Square } from 'chess.js';
 import {
+  ArrowUpDown,
   Award,
   Clock,
   Copy,
@@ -43,7 +44,9 @@ import {
 } from '../lib/profileService';
 import type { PublicRoomState, RoomChatEntry, SeatRole } from '../lib/pvpLobbyLogic';
 import { useAuth } from '../contexts/AuthContext';
+import { useLanguage } from '../contexts/LanguageContext';
 import { ChessBoard, type ActiveAnimation } from './ChessBoard';
+import { FlipBoardStage } from './FlipBoardStage';
 import { ScoresheetPanel } from './ScoresheetPanel';
 import { PromotionModal } from './PromotionModal';
 
@@ -457,7 +460,16 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
       (seat === 'w' || seat === 'b') &&
       activeRoom.turn === seat
   );
-  const flipped = seat === 'b';
+  const { t } = useLanguage();
+  const [manualFlipOffset, setManualFlipOffset] = useState(false);
+  const [isBoardFlipping, setIsBoardFlipping] = useState(false);
+  const activeRoomId = activeRoom?.id ?? '';
+
+  useEffect(() => {
+    setManualFlipOffset(false);
+  }, [activeRoomId]);
+
+  const flipped = manualFlipOffset ? seat !== 'b' : seat === 'b';
 
   const filteredRooms = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -1311,6 +1323,19 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
+                onClick={() => setManualFlipOffset((v) => !v)}
+                disabled={isBoardFlipping}
+                aria-label={t('flipBtn')}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg-inset)] px-3 text-xs font-semibold text-[var(--ink-main)] hover:bg-[var(--bg-page)] disabled:opacity-50"
+              >
+                <ArrowUpDown
+                  className={`h-3.5 w-3.5 transition-transform duration-500 ${flipped ? 'rotate-180' : ''}`}
+                  aria-hidden="true"
+                />
+                {t('flipBtn')}
+              </button>
+              <button
+                type="button"
                 onClick={() => void copyText(activeRoom.id, 'Kode meja')}
                 className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg-inset)] px-3 text-xs font-semibold text-[var(--ink-main)] hover:bg-[var(--bg-page)]"
               >
@@ -1391,24 +1416,28 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
           <div className="grid grid-cols-1 items-start gap-7 lg:grid-cols-[minmax(0,532px)_minmax(0,1fr)]">
             {/* Live PvP Chessboard */}
             <section aria-label="Papan PvP Online">
-              <ChessBoard
-                board={board}
-                turn={activeRoom.turn}
-                flipped={flipped}
-                gameMode="sandbox"
-                selectedSquare={selectedSquare}
-                legalTargets={legalTargets}
-                lastMove={activeRoom.lastMove}
-                inCheck={activeRoom.inCheck}
-                isGameOver={activeRoom.status === 'finished'}
-                isBusy={activeRoom.status !== 'playing' || !isMyTurn}
-                isHumanTurn={isMyTurn}
-                evalLabel={evalLabel}
-                evalPercent={evalPercent}
-                activeAnimation={activeAnim}
-                onSquareClick={handleSquareClick}
-                onPieceDrop={attemptBoardMove}
-              />
+              <FlipBoardStage flipped={flipped} onFlippingChange={setIsBoardFlipping}>
+                {(displayFlipped, isFlipping) => (
+                  <ChessBoard
+                    board={board}
+                    turn={activeRoom.turn}
+                    flipped={displayFlipped}
+                    gameMode="sandbox"
+                    selectedSquare={selectedSquare}
+                    legalTargets={legalTargets}
+                    lastMove={activeRoom.lastMove}
+                    inCheck={activeRoom.inCheck}
+                    isGameOver={activeRoom.status === 'finished'}
+                    isBusy={activeRoom.status !== 'playing' || !isMyTurn || isFlipping}
+                    isHumanTurn={isMyTurn}
+                    evalLabel={evalLabel}
+                    evalPercent={evalPercent}
+                    activeAnimation={activeAnim}
+                    onSquareClick={handleSquareClick}
+                    onPieceDrop={attemptBoardMove}
+                  />
+                )}
+              </FlipBoardStage>
             </section>
 
             {/* Match status + Room chat + Scoresheet */}
