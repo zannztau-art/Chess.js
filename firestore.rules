@@ -27,6 +27,37 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == uid;
     }
 
+    function isAdmin() {
+      return request.auth != null && (
+        request.auth.uid == "B9cOUUG340fqG3vxmTpfmrOL8292" ||
+        (exists(/databases/$(database)/documents/players/$(request.auth.uid)) &&
+         get(/databases/$(database)/documents/players/$(request.auth.uid)).data.role == "admin") ||
+        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == "admin")
+      );
+    }
+
+    function isValidUserRole(role) {
+      return role in ['user', 'admin'];
+    }
+
+    function defaultInitialElo() {
+      return exists(/databases/$(database)/documents/app_settings/global)
+        ? get(/databases/$(database)/documents/app_settings/global).data.defaultInitialElo
+        : 1200;
+    }
+
+    function isValidAppSettings(data) {
+      return data.announcementEnabled is bool
+        && data.announcementText is string
+        && data.announcementText.size() <= 280
+        && data.maintenanceMode is bool
+        && isValidEloValue(data.defaultInitialElo)
+        && data.updatedBy is string
+        && data.updatedBy.size() <= 128
+        && data.updatedAt is timestamp;
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -94,13 +125,14 @@ service cloud.firestore {
         && (!('rapidElo' in data) || isValidEloValue(data.rapidElo))
         && (!('currentStreak' in data) || isValidStreakValue(data.currentStreak))
         && (!('bestStreak' in data) || isValidStreakValue(data.bestStreak))
+        && (!('role' in data) || isValidUserRole(data.role))
         && (!('currentStreak' in data && 'bestStreak' in data) || data.bestStreak >= data.currentStreak);
     }
 
-    function isValidPlayerProfile(data) {
+    function isValidPlayerProfileForUid(data, uid) {
       return data.uid is string
         && isValidId(data.uid)
-        && data.uid == request.auth.uid
+        && data.uid == uid
         && data.displayName is string
         && data.displayName.size() >= 1
         && data.displayName.size() <= 40
@@ -124,6 +156,10 @@ service cloud.firestore {
         && isValidOptionalProfileFields(data)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidPlayerProfile(data) {
+      return isValidPlayerProfileForUid(data, request.auth.uid);
     }
 
     function isValidUserPrivate(data) {
@@ -292,6 +328,14 @@ service cloud.firestore {
         && isValidStreakTransition();
     }
 
+    function isAdminPlayerUpdate() {
+      return incoming().diff(existing()).affectedKeys().hasOnly([
+        'elo', 'peakElo', 'bulletElo', 'blitzElo', 'rapidElo',
+        'gamesPlayed', 'wins', 'losses', 'draws', 'currentStreak', 'bestStreak',
+        'rankTier', 'role', 'updatedAt'
+      ]);
+    }
+
     function isJoinWhiteSeatAction() {
       return existing().status == 'waiting'
         && existing().whiteUid == ''
@@ -375,7 +419,7 @@ service cloud.firestore {
 
     match /players/{uid} {
       allow get: if isValidId(uid);
-      allow list: if resource.data.elo >= 100 && resource.data.elo <= 3500;
+      allow list: if isAdmin() || (resource.data.elo >= 100 && resource.data.elo <= 3500);
       allow create: if isVerifiedUser()
         && isValidId(uid)
         && isOwner(uid)
@@ -388,38 +432,55 @@ service cloud.firestore {
           'uid', 'displayName', 'photoURL', 'elo', 'peakElo',
           'gamesPlayed', 'wins', 'losses', 'draws', 'rankTier',
           'bio', 'avatarId', 'playstyleTag', 'accentTheme',
-          'bulletElo', 'blitzElo', 'rapidElo', 'currentStreak', 'bestStreak',
+          'bulletElo', 'blitzElo', 'rapidElo', 'currentStreak', 'bestStreak', 'role',
           'createdAt', 'updatedAt'
         ])
         && incoming().uid == uid
-        && incoming().elo == 1200
-        && incoming().peakElo == 1200
-        && (!('bulletElo' in incoming()) || incoming().bulletElo == 1200)
-        && (!('blitzElo' in incoming()) || incoming().blitzElo == 1200)
-        && (!('rapidElo' in incoming()) || incoming().rapidElo == 1200)
+        && incoming().elo == defaultInitialElo()
+        && incoming().peakElo == defaultInitialElo()
+        && (!('bulletElo' in incoming()) || incoming().bulletElo == defaultInitialElo())
+        && (!('blitzElo' in incoming()) || incoming().blitzElo == defaultInitialElo())
+        && (!('rapidElo' in incoming()) || incoming().rapidElo == defaultInitialElo())
         && (!('currentStreak' in incoming()) || incoming().currentStreak == 0)
         && (!('bestStreak' in incoming()) || incoming().bestStreak == 0)
+        && (!('role' in incoming()) || incoming().role == 'user')
         && incoming().gamesPlayed == 0
         && incoming().wins == 0
         && incoming().losses == 0
         && incoming().draws == 0
-        && incoming().rankTier == 'Menengah'
+        && incoming().rankTier == expectedRankTier(defaultInitialElo())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isVerifiedUser()
-        && isValidId(uid)
-        && isOwner(uid)
-        && isValidPlayerProfile(incoming())
+      allow update: if isValidId(uid)
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && (isProfileInfoUpdate() || isRatedMatchStatUpdate());
+        && (
+          (
+            isVerifiedUser()
+            && isOwner(uid)
+            && isValidPlayerProfile(incoming())
+            && (isProfileInfoUpdate() || isRatedMatchStatUpdate())
+          )
+          || (
+            isAdmin()
+            && isValidPlayerProfileForUid(incoming(), uid)
+            && isAdminPlayerUpdate()
+          )
+        );
+      allow delete: if false;
+    }
+
+    match /users/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(uid);
       allow delete: if false;
     }
 
     match /users_private/{uid} {
-      allow get: if isValidId(uid) && isOwner(uid);
-      allow list: if false;
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
       allow create: if isVerifiedUser()
         && isValidId(uid)
         && isOwner(uid)
@@ -489,7 +550,7 @@ service cloud.firestore {
     match /pvp_rooms/{roomId} {
       allow get: if isValidRoomId(roomId)
         && (resource == null || resource.data.status in ['waiting', 'playing', 'finished']);
-      allow list: if resource.data.status in ['waiting', 'playing'];
+      allow list: if isAdmin() || resource.data.status in ['waiting', 'playing'];
       allow create: if isVerifiedUser()
         && isValidRoomId(roomId)
         && isValidPvpRoom(incoming())
@@ -547,10 +608,13 @@ service cloud.firestore {
           || isPvpResignAction()
           || isPvpRematchAction()
         );
-      allow delete: if isVerifiedUser()
-        && isValidRoomId(roomId)
-        && existing().hostUid == request.auth.uid
-        && existing().status == 'waiting';
+      allow delete: if isValidRoomId(roomId) && (
+        isAdmin() || (
+          isVerifiedUser()
+          && existing().hostUid == request.auth.uid
+          && existing().status == 'waiting'
+        )
+      );
 
       match /messages/{messageId} {
         allow get: if isValidRoomId(roomId)
@@ -575,8 +639,27 @@ service cloud.firestore {
               && get(/databases/$(database)/documents/pvp_rooms/$(roomId)).data.blackUid == request.auth.uid)
           );
         allow update: if false;
-        allow delete: if false;
+        allow delete: if isAdmin();
       }
+    }
+
+    match /app_settings/{docId} {
+      allow get: if docId == 'global';
+      allow list: if false;
+      allow create, update: if isAdmin()
+        && docId == 'global'
+        && isValidAppSettings(incoming())
+        && incoming().keys().hasAll([
+          'announcementEnabled', 'announcementText', 'maintenanceMode',
+          'defaultInitialElo', 'updatedBy', 'updatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'announcementEnabled', 'announcementText', 'maintenanceMode',
+          'defaultInitialElo', 'updatedBy', 'updatedAt'
+        ])
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
     }
   }
 }

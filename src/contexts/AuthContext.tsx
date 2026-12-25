@@ -24,6 +24,17 @@ import {
   type PlayerProfile,
   type PlaystyleTag,
 } from '../lib/profileService';
+import { doc, getDoc } from 'firebase/firestore';
+import { db } from '../lib/firebase';
+import {
+  DEFAULT_APP_SETTINGS,
+  isUserAdmin,
+  PRIMARY_ADMIN_UID,
+  subscribeAppSettings,
+  type AppGlobalSettings,
+} from '../lib/adminService';
+
+export { PRIMARY_ADMIN_UID };
 
 export interface SaveProfilePayload {
   displayName: string;
@@ -37,6 +48,8 @@ interface AuthContextValue {
   authReady: boolean;
   user: User | null;
   profile: PlayerProfile | null;
+  isAdmin: boolean;
+  appSettings: AppGlobalSettings;
   profileLoading: boolean;
   authError: string;
   needsEmailProviderSetup: boolean;
@@ -116,6 +129,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<PlayerProfile | null>(null);
+  const [usersDocRole, setUsersDocRole] = useState<string | undefined>(undefined);
+  const [appSettings, setAppSettings] = useState<AppGlobalSettings>(DEFAULT_APP_SETTINGS);
   const [profileLoading, setProfileLoading] = useState(false);
   const [authError, setAuthError] = useState('');
   const [needsEmailProviderSetup, setNeedsEmailProviderSetup] = useState(false);
@@ -123,6 +138,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const loadProfileForUser = useCallback(async (activeUser: User | null) => {
     if (!activeUser) {
       setProfile(null);
+      setUsersDocRole(undefined);
       setProfileLoading(false);
       return;
     }
@@ -130,8 +146,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       const loaded = await ensurePlayerProfile(activeUser);
       setProfile(loaded);
+      // Also check optional users/{uid}.role if configured directly in Firestore Console
+      if (activeUser.uid !== PRIMARY_ADMIN_UID && loaded.role !== 'admin') {
+        try {
+          const userRoleSnap = await getDoc(doc(db, 'users', activeUser.uid));
+          if (userRoleSnap.exists()) {
+            const rawRole = (userRoleSnap.data() as Record<string, unknown>).role;
+            setUsersDocRole(typeof rawRole === 'string' ? rawRole : undefined);
+          } else {
+            setUsersDocRole(undefined);
+          }
+        } catch {
+          setUsersDocRole(undefined);
+        }
+      } else {
+        setUsersDocRole('admin');
+      }
     } catch (err) {
       setProfile(buildGuestFallbackProfile(activeUser));
+      setUsersDocRole(undefined);
       if (isQuotaExceededError(err)) {
         setAuthError(formatQuotaErrorMessage());
       } else {
@@ -150,6 +183,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     });
     return unsub;
   }, [loadProfileForUser]);
+
+  useEffect(() => {
+    const unsub = subscribeAppSettings((next) => {
+      setAppSettings(next);
+    });
+    return unsub;
+  }, []);
 
   useEffect(() => {
     const theme = profile?.accentTheme ?? 'club-green';
@@ -245,6 +285,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     clearAuthError();
     await signOut(auth);
     setProfile(null);
+    setUsersDocRole(undefined);
   }, [clearAuthError]);
 
   const refreshProfile = useCallback(async () => {
@@ -322,12 +363,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     ]
   );
 
+  const isAdmin = isUserAdmin(user?.uid, profile?.role === 'admin' ? 'admin' : usersDocRole);
+
   return (
     <AuthContext.Provider
       value={{
         authReady,
         user,
         profile,
+        isAdmin,
+        appSettings,
         profileLoading,
         authError,
         needsEmailProviderSetup,

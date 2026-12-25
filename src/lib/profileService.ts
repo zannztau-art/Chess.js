@@ -80,6 +80,7 @@ export interface PlayerProfile {
   rapidElo: number;
   currentStreak: number;
   bestStreak: number;
+  role?: 'user' | 'admin';
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }
@@ -191,6 +192,7 @@ function parsePlayerDoc(data: Record<string, unknown>, fallbackId: string): Play
     rapidElo: clampElo(Number(data.rapidElo ?? elo)),
     currentStreak,
     bestStreak: Math.max(currentStreak, bestStreakRaw),
+    role: data.role === 'admin' ? 'admin' : 'user',
     createdAt: (data.createdAt as Timestamp | null) ?? null,
     updatedAt: (data.updatedAt as Timestamp | null) ?? null,
   };
@@ -262,28 +264,41 @@ export async function ensurePlayerProfile(user: User): Promise<PlayerProfile> {
   const photoURL = sanitizePhotoUrl(user.photoURL);
   const email = (user.email || '').trim().slice(0, MAX_EMAIL_LEN);
 
+  let startElo = INITIAL_ELO;
+  try {
+    const cfgSnap = await getDoc(doc(db, 'app_settings', 'global'));
+    if (cfgSnap.exists()) {
+      const rawCfg = cfgSnap.data() as Record<string, unknown>;
+      const num = Number(rawCfg.defaultInitialElo);
+      if (Number.isFinite(num)) startElo = clampElo(Math.round(num));
+    }
+  } catch {
+    // Fallback to INITIAL_ELO if global settings cannot be read
+  }
+
   try {
     const batch = writeBatch(db);
     batch.set(doc(db, 'players', user.uid), {
       uid: user.uid,
       displayName,
       photoURL,
-      elo: INITIAL_ELO,
-      peakElo: INITIAL_ELO,
+      elo: startElo,
+      peakElo: startElo,
       gamesPlayed: 0,
       wins: 0,
       losses: 0,
       draws: 0,
-      rankTier: getRankTier(INITIAL_ELO),
+      rankTier: getRankTier(startElo),
       bio: '',
       avatarId: 'none',
       playstyleTag: 'balanced',
       accentTheme: 'club-green',
-      bulletElo: INITIAL_ELO,
-      blitzElo: INITIAL_ELO,
-      rapidElo: INITIAL_ELO,
+      bulletElo: startElo,
+      blitzElo: startElo,
+      rapidElo: startElo,
       currentStreak: 0,
       bestStreak: 0,
+      role: 'user',
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -301,7 +316,16 @@ export async function ensurePlayerProfile(user: User): Promise<PlayerProfile> {
     handleFirestoreError(err, OperationType.CREATE, playerPath);
   }
 
-  return buildGuestFallbackProfile(user);
+  return {
+    ...buildGuestFallbackProfile(user),
+    elo: startElo,
+    peakElo: startElo,
+    bulletElo: startElo,
+    blitzElo: startElo,
+    rapidElo: startElo,
+    rankTier: getRankTier(startElo),
+    role: 'user',
+  };
 }
 
 export interface ProfileCustomizationUpdate {

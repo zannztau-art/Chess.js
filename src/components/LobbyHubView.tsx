@@ -1,10 +1,13 @@
 import { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowRight,
   Award,
   Bot,
   ChevronRight,
   Clock,
+  Megaphone,
+  Shield,
   Smartphone,
   Swords,
   Trophy,
@@ -30,6 +33,7 @@ interface LobbyHubViewProps {
   onOpenPvp: (tab?: PvPStartTab) => void;
   onOpenAndroid: () => void;
   onOpenAccount: () => void;
+  onOpenAdmin?: () => void;
 }
 
 export function LobbyHubView({
@@ -38,8 +42,9 @@ export function LobbyHubView({
   onOpenPvp,
   onOpenAndroid,
   onOpenAccount,
+  onOpenAdmin,
 }: LobbyHubViewProps) {
-  const { user, profile } = useAuth();
+  const { user, profile, isAdmin, appSettings } = useAuth();
   const { t } = useLanguage();
   const [counts, setCounts] = useState<RoomSummaryCounts>({ total: 0, waiting: 0, playing: 0 });
   const [countsLoaded, setCountsLoaded] = useState(false);
@@ -77,6 +82,32 @@ export function LobbyHubView({
 
   return (
     <div className="space-y-8 py-2 sm:py-4">
+      {/* Live Admin Announcement Banner */}
+      {appSettings.announcementEnabled && appSettings.announcementText.trim() && (
+        <div
+          role="status"
+          className="flex items-start gap-3 rounded-xl border border-[var(--accent)]/35 bg-[var(--accent)]/10 px-4 py-3 text-sm text-[var(--ink-main)]"
+        >
+          <Megaphone className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent)]" aria-hidden="true" />
+          <p className="leading-relaxed">{appSettings.announcementText}</p>
+        </div>
+      )}
+
+      {/* Live Maintenance Notice */}
+      {appSettings.maintenanceMode && (
+        <div
+          role="alert"
+          className="flex items-start gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-900 dark:text-amber-200"
+        >
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+          <p className="leading-relaxed">
+            {isAdmin
+              ? 'Mode Maintenance sedang aktif. Sebagai Admin, Anda tetap dapat mengakses seluruh fitur dan menonaktifkannya lewat Admin Panel.'
+              : 'Aplikasi sedang dalam pemeliharaan sementara (Mode Maintenance). Silakan kembali beberapa saat lagi.'}
+          </p>
+        </div>
+      )}
+
       {/* Editorial Hub Header */}
       <section className="flex flex-wrap items-end justify-between gap-6 border-b border-[var(--border)] pb-6">
         <div className="max-w-2xl space-y-2">
@@ -86,6 +117,16 @@ export function LobbyHubView({
           <p className="text-sm leading-relaxed text-[var(--ink-muted)] sm:text-base">
             {t('hubSubtitle')}
           </p>
+          {isAdmin && onOpenAdmin && (
+            <button
+              type="button"
+              onClick={onOpenAdmin}
+              className="mt-2 inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[var(--accent)]/40 bg-[var(--accent)]/10 px-3.5 text-xs font-bold text-[var(--accent)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--accent-fg)]"
+            >
+              <Shield className="h-3.5 w-3.5" aria-hidden="true" />
+              Admin Panel
+            </button>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-3">

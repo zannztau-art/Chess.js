@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Chess, type Move, type PieceSymbol, type Square } from 'chess.js';
-import { ArrowLeft, ArrowUpDown, Download, Moon, Pause, Play, RotateCcw, Sun, Undo2, User } from 'lucide-react';
+import { ArrowLeft, ArrowUpDown, Download, Moon, Pause, Play, RotateCcw, Shield, Sun, Undo2, User } from 'lucide-react';
 import {
   detectOpening,
   evalToPercentage,
@@ -31,6 +31,7 @@ import { AndroidProjectView } from './components/AndroidProjectView';
 import { LobbyView } from './components/LobbyView';
 import { LobbyHubView, type PvPStartTab } from './components/LobbyHubView';
 import { AccountModal } from './components/AccountModal';
+import { AdminPanel } from './components/AdminPanel';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { LanguageProvider, useLanguage } from './contexts/LanguageContext';
@@ -56,7 +57,7 @@ import {
   type BoardTemplateId,
 } from './lib/templates';
 
-type AppView = 'hub' | 'simulator' | 'lobby' | 'android';
+type AppView = 'hub' | 'simulator' | 'lobby' | 'android' | 'admin';
 type RightTab = 'chat' | 'code' | 'scoresheet';
 
 const VIEW_ORDER: Record<AppView, number> = {
@@ -64,6 +65,7 @@ const VIEW_ORDER: Record<AppView, number> = {
   simulator: 1,
   lobby: 2,
   android: 3,
+  admin: 4,
 };
 
 const SESSION_KEY = 'klub_catur_api_cfg';
@@ -81,7 +83,7 @@ export default function App() {
 }
 
 function AppContent() {
-  const { user, profile } = useAuth();
+  const { user, profile, isAdmin, appSettings } = useAuth();
   const { lang, setLang, t } = useLanguage();
   const [accountOpen, setAccountOpen] = useState(false);
   const gameRef = useRef<Chess>(new Chess());
@@ -910,6 +912,18 @@ function AppContent() {
               ))}
             </select>
 
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => navigateTo('admin')}
+                aria-label="Admin Panel"
+                className="inline-flex min-h-[34px] min-w-[34px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--accent)]/40 bg-[var(--accent)]/10 px-2 text-xs font-bold text-[var(--accent)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] sm:min-h-[40px] sm:px-3"
+              >
+                <Shield className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true" />
+                <span className="hidden md:inline">Admin</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => setAccountOpen(true)}
@@ -1011,7 +1025,28 @@ function AppContent() {
               }}
               onOpenAndroid={() => navigateTo('android')}
               onOpenAccount={() => setAccountOpen(true)}
+              onOpenAdmin={() => navigateTo('admin')}
             />
+          ) : view === 'admin' ? (
+            <AdminPanel onBack={() => navigateTo('hub')} />
+          ) : appSettings.maintenanceMode && !isAdmin ? (
+            <section className="mx-auto max-w-lg rounded-2xl border border-amber-500/40 bg-[var(--bg-surface)] p-8 text-center">
+              <h1 className="font-display text-2xl font-bold text-[var(--ink-main)]">
+                Mode Maintenance Aktif
+              </h1>
+              <p className="mt-2 text-sm text-[var(--ink-muted)]">
+                {appSettings.announcementEnabled && appSettings.announcementText.trim()
+                  ? appSettings.announcementText
+                  : 'Aplikasi sedang dalam pemeliharaan sementara. Silakan kembali beberapa saat lagi.'}
+              </p>
+              <button
+                type="button"
+                onClick={() => navigateTo('hub')}
+                className="mt-6 inline-flex min-h-[42px] items-center justify-center rounded-lg bg-[var(--accent)] px-5 text-sm font-semibold text-[var(--accent-fg)] transition-colors hover:bg-[var(--accent-hover)]"
+              >
+                Kembali ke Lobby
+              </button>
+            </section>
           ) : view === 'android' ? (
             <AndroidProjectView files={androidFiles} />
           ) : view === 'lobby' ? (

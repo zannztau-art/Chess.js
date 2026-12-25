@@ -92,6 +92,11 @@
           "type": "number",
           "description": "Highest achieved consecutive rated win streak."
         },
+        "role": {
+          "type": "string",
+          "enum": ["user", "admin"],
+          "description": "Account privilege role; managed strictly by admins."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -337,6 +342,27 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "roomId", "senderUid", "senderName", "seat", "text", "createdAt"]
+    },
+    "AppSettings": {
+      "title": "Global App Settings",
+      "description": "Publicly readable live configuration document managed exclusively by admins.",
+      "type": "object",
+      "properties": {
+        "announcementEnabled": { "type": "boolean" },
+        "announcementText": { "type": "string", "maxLength": 280 },
+        "maintenanceMode": { "type": "boolean" },
+        "defaultInitialElo": { "type": "number" },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "announcementEnabled",
+        "announcementText",
+        "maintenanceMode",
+        "defaultInitialElo",
+        "updatedBy",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -359,6 +385,10 @@
     "/pvp_rooms/{roomId}/messages/{messageId}": {
       "schema": { "$ref": "#/entities/PvpChatMessage" },
       "description": "Real-time chat messages belonging to a PvP room."
+    },
+    "/app_settings/{docId}": {
+      "schema": { "$ref": "#/entities/AppSettings" },
+      "description": "Global live app configuration document (global)."
     }
   }
 }
