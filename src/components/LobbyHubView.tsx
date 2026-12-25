@@ -14,6 +14,7 @@ import type { GameMode } from '../lib/chessLogic';
 import { useAuth } from '../contexts/AuthContext';
 import { useLanguage } from '../contexts/LanguageContext';
 import { getAvatarGlyph } from '../lib/profileService';
+import { subscribeLobbyCounts, type RoomSummaryCounts } from '../lib/pvpFirestore';
 
 export type PvPStartTab = 'rooms' | 'leaderboard' | 'history';
 
@@ -23,12 +24,6 @@ interface LobbyHubViewProps {
   onOpenPvp: (tab?: PvPStartTab) => void;
   onOpenAndroid: () => void;
   onOpenAccount: () => void;
-}
-
-interface RoomSummaryCounts {
-  total: number;
-  waiting: number;
-  playing: number;
 }
 
 export function LobbyHubView({
@@ -44,28 +39,17 @@ export function LobbyHubView({
   const [countsLoaded, setCountsLoaded] = useState(false);
 
   useEffect(() => {
-    let active = true;
-    const loadCounts = async () => {
-      try {
-        const res = await fetch('/api/lobby/rooms');
-        if (!res.ok) return;
-        const data = (await res.json()) as { rooms?: Array<{ status?: string }> };
-        const rooms = Array.isArray(data.rooms) ? data.rooms : [];
-        if (!active) return;
-        setCounts({
-          total: rooms.length,
-          waiting: rooms.filter((r) => r.status === 'waiting').length,
-          playing: rooms.filter((r) => r.status === 'playing').length,
-        });
-      } catch {
-        // Silent fallback if lobby endpoint is momentarily unavailable
-      } finally {
-        if (active) setCountsLoaded(true);
+    const unsub = subscribeLobbyCounts(
+      (nextCounts) => {
+        setCounts(nextCounts);
+        setCountsLoaded(true);
+      },
+      () => {
+        setCountsLoaded(true);
       }
-    };
-    void loadCounts();
+    );
     return () => {
-      active = false;
+      unsub();
     };
   }, []);
 

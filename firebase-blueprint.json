@@ -245,6 +245,98 @@
         "movesCount",
         "createdAt"
       ]
+    },
+    "PvpRoom": {
+      "title": "PvP Room",
+      "description": "Public real-time PvP chess room synchronized through Firestore onSnapshot.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 4, "maxLength": 12, "pattern": "^[A-Z0-9]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "hostUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "status": { "type": "string", "enum": ["waiting", "playing", "finished"] },
+        "rated": { "type": "boolean" },
+        "timeControl": { "type": "string", "enum": ["bullet", "blitz", "rapid", "classic", "unlimited"] },
+        "gameNumber": { "type": "number" },
+        "fen": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "pgn": { "type": "string", "maxLength": 8000 },
+        "turn": { "type": "string", "enum": ["w", "b"] },
+        "history": { "type": "array", "description": "Bounded SAN move history list (max 500 entries)." },
+        "lastMoveFrom": { "type": "string", "maxLength": 2 },
+        "lastMoveTo": { "type": "string", "maxLength": 2 },
+        "inCheck": { "type": "boolean" },
+        "winner": { "type": "string", "enum": ["", "w", "b", "d"] },
+        "resultText": { "type": "string", "maxLength": 140 },
+        "whiteUid": { "type": "string", "maxLength": 128 },
+        "whiteName": { "type": "string", "maxLength": 40 },
+        "whiteElo": { "type": "number" },
+        "whiteRankTier": { "type": "string", "enum": ["Pemula", "Amatir", "Menengah", "Mahir", "Kandidat Master", "Master Klub"] },
+        "blackUid": { "type": "string", "maxLength": 128 },
+        "blackName": { "type": "string", "maxLength": 40 },
+        "blackElo": { "type": "number" },
+        "blackRankTier": { "type": "string", "enum": ["Pemula", "Amatir", "Menengah", "Mahir", "Kandidat Master", "Master Klub"] },
+        "hasEloSummary": { "type": "boolean" },
+        "whiteEloBefore": { "type": "number" },
+        "whiteEloAfter": { "type": "number" },
+        "whiteEloDelta": { "type": "number" },
+        "blackEloBefore": { "type": "number" },
+        "blackEloAfter": { "type": "number" },
+        "blackEloDelta": { "type": "number" },
+        "spectatorCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "name",
+        "hostUid",
+        "status",
+        "rated",
+        "timeControl",
+        "gameNumber",
+        "fen",
+        "pgn",
+        "turn",
+        "history",
+        "lastMoveFrom",
+        "lastMoveTo",
+        "inCheck",
+        "winner",
+        "resultText",
+        "whiteUid",
+        "whiteName",
+        "whiteElo",
+        "whiteRankTier",
+        "blackUid",
+        "blackName",
+        "blackElo",
+        "blackRankTier",
+        "hasEloSummary",
+        "whiteEloBefore",
+        "whiteEloAfter",
+        "whiteEloDelta",
+        "blackEloBefore",
+        "blackEloAfter",
+        "blackEloDelta",
+        "spectatorCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PvpChatMessage": {
+      "title": "PvP Chat Message",
+      "description": "Immutable chat message scoped to a parent PvP room.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "roomId": { "type": "string", "minLength": 4, "maxLength": 12, "pattern": "^[A-Z0-9]+$" },
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "seat": { "type": "string", "enum": ["w", "b", "spectator"] },
+        "text": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "roomId", "senderUid", "senderName", "seat", "text", "createdAt"]
     }
   },
   "firestore": {
@@ -259,6 +351,14 @@
     "/matches/{matchId}": {
       "schema": { "$ref": "#/entities/MatchRecord" },
       "description": "Immutable completed match records owned by the player who saved them."
+    },
+    "/pvp_rooms/{roomId}": {
+      "schema": { "$ref": "#/entities/PvpRoom" },
+      "description": "Public real-time PvP lobby rooms and match state."
+    },
+    "/pvp_rooms/{roomId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/PvpChatMessage" },
+      "description": "Real-time chat messages belonging to a PvP room."
     }
   }
 }

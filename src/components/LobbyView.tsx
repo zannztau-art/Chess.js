@@ -42,6 +42,21 @@ import {
   type MatchRecord,
   type PlayerProfile,
 } from '../lib/profileService';
+import {
+  closeWaitingRoom,
+  createPvpRoom,
+  formatPvpFirestoreError,
+  joinPvpRoom,
+  normalizeRoomCode,
+  rematchPvpRoom,
+  resignPvpRoom,
+  sendPvpChatMessage,
+  submitPvpMove,
+  subscribeLobbyRooms,
+  subscribePvpMessages,
+  subscribePvpRoom,
+  type FirestoreConnectionState,
+} from '../lib/pvpFirestore';
 import type { PublicRoomState, RoomChatEntry, SeatRole } from '../lib/pvpLobbyLogic';
 import { useAuth } from '../contexts/AuthContext';
 import { useLanguage } from '../contexts/LanguageContext';
@@ -59,7 +74,7 @@ interface LobbyViewProps {
 const SESSION_ROOM_KEY = 'chess_js_pvp_session';
 const PLAYER_NAME_KEY = 'chess_js_pvp_name';
 
-type ConnectionState = 'connecting' | 'connected' | 'disconnected';
+type ConnectionState = FirestoreConnectionState;
 type LobbyTab = 'rooms' | 'leaderboard' | 'history';
 type RoomRightTab = 'chat' | 'scoresheet';
 type RatedFilter = 'all' | 'rated' | 'casual';
@@ -68,25 +83,26 @@ type TimeFilter = 'all' | TimeControl;
 export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount }: LobbyViewProps) {
   const { authReady, user, profile, setLocalProfile } = useAuth();
 
-  const wsRef = useRef<WebSocket | null>(null);
-  const reconnectTimerRef = useRef<number | null>(null);
-  const reconnectAttemptsRef = useRef(0);
   const mountedRef = useRef(true);
   const chatLogRef = useRef<HTMLDivElement>(null);
   const animIdRef = useRef(1);
   const didAutoJoinRef = useRef(false);
   const recordedMatchesRef = useRef<Set<string>>(new Set());
+  const prevHistoryLenRef = useRef<number>(0);
+  const activeRoomRef = useRef<PublicRoomState | null>(null);
+  const lobbyUnsubRef = useRef<(() => void) | null>(null);
 
   const [connState, setConnState] = useState<ConnectionState>('connecting');
   const [lobbyTab, setLobbyTab] = useState<LobbyTab>(initialTab);
   const [rooms, setRooms] = useState<PublicRoomState[]>([]);
   const [activeRoom, setActiveRoom] = useState<PublicRoomState | null>(null);
+  const [activeRoomIdState, setActiveRoomIdState] = useState<string>('');
   const [seat, setSeat] = useState<SeatRole | null>(null);
-  const [playerToken, setPlayerToken] = useState<string | null>(null);
   const [roomChat, setRoomChat] = useState<RoomChatEntry[]>([]);
   const [errorBanner, setErrorBanner] = useState('');
   const [noticeText, setNoticeText] = useState('');
   const [matchSaveNote, setMatchSaveNote] = useState('');
+  const [busyAction, setBusyAction] = useState(false);
 
   // Leaderboard & History state
   const [leaderboard, setLeaderboard] = useState<PlayerProfile[]>([]);
@@ -127,6 +143,9 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
   playerNameRef.current = playerName;
   const profileRef = useRef(profile);
   profileRef.current = profile;
+  const userRef = useRef(user);
+  userRef.current = user;
+  activeRoomRef.current = activeRoom;
 
   // Sync display name from account profile when signed in
   useEffect(() => {
@@ -208,165 +227,194 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
     }
   }, [lobbyTab, authReady, user?.uid, loadMatchHistory]);
 
-  const sendWs = useCallback((payload: Record<string, unknown>) => {
-    const ws = wsRef.current;
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify(payload));
-      return true;
+  const attachLobbyListener = useCallback(() => {
+    if (lobbyUnsubRef.current) {
+      lobbyUnsubRef.current();
+      lobbyUnsubRef.current = null;
     }
-    setErrorBanner('Koneksi WebSocket sedang terputus. Mencoba menyambung kembali...');
-    return false;
+    setErrorBanner('');
+    lobbyUnsubRef.current = subscribeLobbyRooms(
+      (nextRooms) => {
+        if (!mountedRef.current) return;
+        setRooms(nextRooms);
+      },
+      (state) => {
+        if (!mountedRef.current) return;
+        setConnState(state);
+      },
+      (message) => {
+        if (!mountedRef.current) return;
+        setErrorBanner(message);
+      }
+    );
   }, []);
 
-  const connect = useCallback(() => {
-    if (!mountedRef.current) return;
-    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) return;
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
-    setConnState('connecting');
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${protocol}//${window.location.host}/ws/lobby`);
-    wsRef.current = ws;
-
-    ws.onopen = () => {
-      if (!mountedRef.current) {
-        ws.close();
-        return;
+  useEffect(() => {
+    if (activeRoomIdState) {
+      if (lobbyUnsubRef.current) {
+        lobbyUnsubRef.current();
+        lobbyUnsubRef.current = null;
       }
-      reconnectAttemptsRef.current = 0;
-      setConnState('connected');
-      setErrorBanner('');
-
-      try {
-        const savedRaw = sessionStorage.getItem(SESSION_ROOM_KEY);
-        if (savedRaw) {
-          const saved = JSON.parse(savedRaw) as { roomId?: string; playerToken?: string };
-          if (saved.roomId && saved.playerToken && !didAutoJoinRef.current) {
-            didAutoJoinRef.current = true;
-            ws.send(
-              JSON.stringify({
-                type: 'room:join',
-                roomId: saved.roomId,
-                playerToken: saved.playerToken,
-                playerName:
-                  profileRef.current?.displayName || playerNameRef.current.trim() || 'Pemain',
-                uid: profileRef.current?.uid || '',
-                elo: profileRef.current?.elo ?? INITIAL_ELO,
-              })
-            );
-            return;
-          }
-        }
-      } catch {
-        sessionStorage.removeItem(SESSION_ROOM_KEY);
-      }
-
-      if (initialRoomCode && !didAutoJoinRef.current) {
-        didAutoJoinRef.current = true;
-        setJoinCode(initialRoomCode.toUpperCase());
+      return;
+    }
+    attachLobbyListener();
+    return () => {
+      if (lobbyUnsubRef.current) {
+        lobbyUnsubRef.current();
+        lobbyUnsubRef.current = null;
       }
     };
+  }, [activeRoomIdState, attachLobbyListener]);
 
-    ws.onmessage = (event) => {
-      if (!mountedRef.current) return;
-      let msg: Record<string, unknown>;
+  // Restore saved room session or prefill room invite code
+  useEffect(() => {
+    if (!authReady || didAutoJoinRef.current) return;
+    didAutoJoinRef.current = true;
+
+    try {
+      const savedRaw = sessionStorage.getItem(SESSION_ROOM_KEY);
+      if (savedRaw) {
+        const saved = JSON.parse(savedRaw) as { roomId?: string };
+        const cleanSaved = saved.roomId ? normalizeRoomCode(saved.roomId) : '';
+        if (cleanSaved && user?.uid) {
+          void joinPvpRoom({
+            roomId: cleanSaved,
+            uid: user.uid,
+            playerName: profileRef.current?.displayName || playerNameRef.current.trim() || 'Pemain',
+            elo: profileRef.current?.elo ?? INITIAL_ELO,
+          })
+            .then((res) => {
+              if (!mountedRef.current) return;
+              prevHistoryLenRef.current = res.room.history.length;
+              setActiveRoom(res.room);
+              setActiveRoomIdState(res.room.id);
+              setSeat(res.seat);
+              setMatchSaveNote('');
+            })
+            .catch(() => {
+              try {
+                sessionStorage.removeItem(SESSION_ROOM_KEY);
+              } catch {
+                // Ignore storage errors
+              }
+            });
+          return;
+        }
+      }
+    } catch {
       try {
-        msg = JSON.parse(String(event.data));
+        sessionStorage.removeItem(SESSION_ROOM_KEY);
       } catch {
-        return;
+        // Ignore storage errors
       }
+    }
 
-      if (msg.type === 'lobby:update' && Array.isArray(msg.rooms)) {
-        setRooms(msg.rooms as PublicRoomState[]);
-        return;
-      }
+    if (initialRoomCode) {
+      setJoinCode(normalizeRoomCode(initialRoomCode));
+    }
+  }, [authReady, initialRoomCode, user?.uid]);
 
-      if (msg.type === 'room:joined') {
-        const joinedRoom = msg.room as PublicRoomState;
-        const joinedSeat = msg.seat as SeatRole;
-        const token = typeof msg.playerToken === 'string' ? msg.playerToken : null;
-        setActiveRoom(joinedRoom);
-        setSeat(joinedSeat);
-        setPlayerToken(token);
-        setRoomChat(Array.isArray(msg.chat) ? (msg.chat as RoomChatEntry[]) : []);
-        setSelectedSquare(null);
-        setLegalTargets([]);
-        setErrorBanner('');
-        setMatchSaveNote('');
-        if (token) {
-          try {
-            sessionStorage.setItem(
-              SESSION_ROOM_KEY,
-              JSON.stringify({ roomId: joinedRoom.id, playerToken: token })
-            );
-          } catch {
-            // Ignore storage errors
-          }
-        }
-        return;
-      }
+  // Real-time room & chat listeners while inside a room
+  useEffect(() => {
+    if (!activeRoomIdState) return;
 
-      if (msg.type === 'room:state') {
-        const nextRoom = msg.room as PublicRoomState;
-        setActiveRoom(nextRoom);
-        setSelectedSquare(null);
-        setLegalTargets([]);
-        if (msg.lastMoveObj && typeof msg.lastMoveObj === 'object') {
-          const mv = msg.lastMoveObj as Move;
-          const token = animIdRef.current++;
-          setActiveAnim({ move: mv, token });
-          window.setTimeout(() => {
-            if (mountedRef.current) setActiveAnim(null);
-          }, 250);
-        }
-        return;
-      }
-
-      if (msg.type === 'room:chat' && msg.message) {
-        const entry = msg.message as RoomChatEntry;
-        setRoomChat((prev) => (prev.some((m) => m.id === entry.id) ? prev : [...prev, entry]));
-        return;
-      }
-
-      if (msg.type === 'room:error' && typeof msg.error === 'string') {
-        setErrorBanner(msg.error);
-        if (/tidak ditemukan/i.test(msg.error)) {
+    const unsubRoom = subscribePvpRoom(
+      activeRoomIdState,
+      (nextRoom) => {
+        if (!mountedRef.current) return;
+        if (!nextRoom) {
+          setErrorBanner('Meja ini telah ditutup oleh pembuatnya.');
+          setActiveRoom(null);
+          setActiveRoomIdState('');
+          setSeat(null);
+          setRoomChat([]);
+          prevHistoryLenRef.current = 0;
           try {
             sessionStorage.removeItem(SESSION_ROOM_KEY);
           } catch {
             // Ignore
           }
+          return;
         }
+
+        // Trigger piece move animation when a new move lands from Firestore
+        if (
+          nextRoom.lastMove &&
+          nextRoom.history.length > prevHistoryLenRef.current &&
+          nextRoom.history.length > 0
+        ) {
+          const san = nextRoom.history[nextRoom.history.length - 1];
+          const animMove = {
+            from: nextRoom.lastMove.from,
+            to: nextRoom.lastMove.to,
+            color: nextRoom.turn === 'w' ? 'b' : 'w',
+            san,
+            piece: 'p',
+            flags: 'n',
+            before: nextRoom.fen,
+            after: nextRoom.fen,
+            lan: `${nextRoom.lastMove.from}${nextRoom.lastMove.to}`,
+          } as Move;
+          const token = animIdRef.current++;
+          setActiveAnim({ move: animMove, token });
+          window.setTimeout(() => {
+            if (mountedRef.current) setActiveAnim(null);
+          }, 250);
+        }
+        prevHistoryLenRef.current = nextRoom.history.length;
+
+        // Keep seat synchronized (including color swap on rematch!)
+        const currentUid = userRef.current?.uid || '';
+        if (currentUid) {
+          if (nextRoom.players.w?.uid === currentUid) {
+            setSeat('w');
+          } else if (nextRoom.players.b?.uid === currentUid) {
+            setSeat('b');
+          } else {
+            setSeat('spectator');
+          }
+        } else {
+          setSeat('spectator');
+        }
+
+        setActiveRoom(nextRoom);
+        setSelectedSquare(null);
+        setLegalTargets([]);
+      },
+      (state) => {
+        if (!mountedRef.current) return;
+        setConnState(state);
+      },
+      (message) => {
+        if (!mountedRef.current) return;
+        setErrorBanner(message);
       }
-    };
+    );
 
-    ws.onclose = () => {
-      if (!mountedRef.current) return;
-      wsRef.current = null;
-      setConnState('disconnected');
-      if (reconnectAttemptsRef.current < 5) {
-        const delay = Math.min(5000, 600 * Math.pow(2, reconnectAttemptsRef.current));
-        reconnectAttemptsRef.current += 1;
-        reconnectTimerRef.current = window.setTimeout(() => connect(), delay);
+    const unsubChat = subscribePvpMessages(
+      activeRoomIdState,
+      (entries) => {
+        if (!mountedRef.current) return;
+        setRoomChat(entries);
+      },
+      (message) => {
+        if (!mountedRef.current) return;
+        setErrorBanner(message);
       }
-    };
+    );
 
-    ws.onerror = () => {
-      setErrorBanner((prev) => prev || 'Gagal terhubung ke server lobby PvP.');
-    };
-  }, [initialRoomCode]);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    connect();
     return () => {
-      mountedRef.current = false;
-      if (reconnectTimerRef.current) window.clearTimeout(reconnectTimerRef.current);
-      if (wsRef.current) {
-        wsRef.current.close();
-        wsRef.current = null;
-      }
+      unsubRoom();
+      unsubChat();
     };
-  }, [connect]);
+  }, [activeRoomIdState]);
 
   // Auto-record finished match once for signed-in, verified players
   useEffect(() => {
@@ -487,47 +535,117 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
     });
   }, [rooms, ratedFilter, timeFilter, searchQuery]);
 
+  const requireVerifiedUser = (): { uid: string; displayName: string; elo: number } | null => {
+    if (!user || !user.emailVerified) {
+      setErrorBanner(
+        'Silakan masuk dengan akun Google atau email terverifikasi untuk membuat meja, bermain, atau mengirim pesan.'
+      );
+      return null;
+    }
+    return {
+      uid: user.uid,
+      displayName: playerName.trim() || profile?.displayName || user.displayName || 'Pemain',
+      elo: profile?.elo ?? INITIAL_ELO,
+    };
+  };
+
   const handleCreateRoom = (e: React.FormEvent) => {
     e.preventDefault();
+    const actor = requireVerifiedUser();
+    if (!actor || busyAction) return;
     setErrorBanner('');
-    sendWs({
-      type: 'room:create',
+    setBusyAction(true);
+    void createPvpRoom({
+      uid: actor.uid,
+      playerName: actor.displayName,
+      elo: actor.elo,
       name: roomName.trim(),
-      playerName: playerName.trim() || profile?.displayName || 'Pemain 1',
       preferredColor,
       rated: roomRated,
       timeControl,
-      uid: profile?.uid || '',
-      elo: profile?.elo ?? INITIAL_ELO,
-    });
-    setRoomName('');
+    })
+      .then((res) => {
+        if (!mountedRef.current) return;
+        prevHistoryLenRef.current = 0;
+        setActiveRoom(res.room);
+        setActiveRoomIdState(res.room.id);
+        setSeat(res.seat);
+        setRoomChat([]);
+        setMatchSaveNote('');
+        setRoomName('');
+        try {
+          sessionStorage.setItem(SESSION_ROOM_KEY, JSON.stringify({ roomId: res.room.id }));
+        } catch {
+          // Ignore storage errors
+        }
+      })
+      .catch((err) => {
+        if (!mountedRef.current) return;
+        setErrorBanner(formatPvpFirestoreError(err, 'Gagal membuat meja PvP baru.'));
+      })
+      .finally(() => {
+        if (mountedRef.current) setBusyAction(false);
+      });
   };
 
   const handleJoinRoom = (code: string) => {
-    const clean = code.trim().toUpperCase();
+    const clean = normalizeRoomCode(code);
     if (!clean) {
       setErrorBanner('Masukkan kode meja terlebih dahulu.');
       return;
     }
+    if (busyAction) return;
     setErrorBanner('');
-    sendWs({
-      type: 'room:join',
+    setBusyAction(true);
+
+    const canSit = Boolean(user && user.emailVerified);
+    void joinPvpRoom({
       roomId: clean,
-      playerName: playerName.trim() || profile?.displayName || 'Pemain 2',
-      uid: profile?.uid || '',
+      uid: canSit && user ? user.uid : '',
+      playerName: playerName.trim() || profile?.displayName || user?.displayName || 'Pemain',
       elo: profile?.elo ?? INITIAL_ELO,
-    });
+    })
+      .then((res) => {
+        if (!mountedRef.current) return;
+        prevHistoryLenRef.current = res.room.history.length;
+        setActiveRoom(res.room);
+        setActiveRoomIdState(res.room.id);
+        setSeat(res.seat);
+        setRoomChat([]);
+        setMatchSaveNote('');
+        if (!canSit && res.seat === 'spectator' && res.room.status === 'waiting') {
+          showNotice('Masuk dengan akun terverifikasi untuk mengambil kursi pemain.');
+        }
+        try {
+          sessionStorage.setItem(SESSION_ROOM_KEY, JSON.stringify({ roomId: res.room.id }));
+        } catch {
+          // Ignore storage errors
+        }
+      })
+      .catch((err) => {
+        if (!mountedRef.current) return;
+        setErrorBanner(formatPvpFirestoreError(err, 'Gagal bergabung ke meja PvP.'));
+      })
+      .finally(() => {
+        if (mountedRef.current) setBusyAction(false);
+      });
   };
 
   const handleLeaveRoom = () => {
-    sendWs({ type: 'room:leave' });
+    const current = activeRoomRef.current;
+    if (current && user?.uid && current.status === 'waiting' && current.players.w?.uid === user.uid && !current.players.b) {
+      void closeWaitingRoom(current.id, user.uid);
+    } else if (current && user?.uid && current.status === 'waiting' && current.players.b?.uid === user.uid && !current.players.w) {
+      void closeWaitingRoom(current.id, user.uid);
+    }
     setActiveRoom(null);
+    setActiveRoomIdState('');
     setSeat(null);
-    setPlayerToken(null);
     setRoomChat([]);
     setSelectedSquare(null);
     setLegalTargets([]);
     setMatchSaveNote('');
+    prevHistoryLenRef.current = 0;
     try {
       sessionStorage.removeItem(SESSION_ROOM_KEY);
     } catch {
@@ -539,16 +657,40 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
   };
 
   const sendMove = (from: Square, to: Square, promotion?: PieceSymbol) => {
-    if (!activeRoom) return;
-    sendWs({
-      type: 'room:move',
-      roomId: activeRoom.id,
-      from,
-      to,
-      ...(promotion ? { promotion } : {}),
-    });
+    if (!activeRoom || !user?.uid) return;
     setSelectedSquare(null);
     setLegalTargets([]);
+    setErrorBanner('');
+    void submitPvpMove({
+      roomId: activeRoom.id,
+      uid: user.uid,
+      from,
+      to,
+      promotion,
+    }).catch((err) => {
+      if (!mountedRef.current) return;
+      setErrorBanner(formatPvpFirestoreError(err, 'Gagal menyimpan langkah ke Firestore.'));
+    });
+  };
+
+  const handleResign = () => {
+    if (!activeRoom || !user?.uid) return;
+    setErrorBanner('');
+    void resignPvpRoom({ roomId: activeRoom.id, uid: user.uid }).catch((err) => {
+      if (!mountedRef.current) return;
+      setErrorBanner(formatPvpFirestoreError(err, 'Gagal memproses penyerahan.'));
+    });
+  };
+
+  const handleRematch = () => {
+    if (!activeRoom || !user?.uid) return;
+    setErrorBanner('');
+    setMatchSaveNote('');
+    prevHistoryLenRef.current = 0;
+    void rematchPvpRoom({ roomId: activeRoom.id, uid: user.uid }).catch((err) => {
+      if (!mountedRef.current) return;
+      setErrorBanner(formatPvpFirestoreError(err, 'Gagal memulai tanding ulang.'));
+    });
   };
 
   const attemptBoardMove = (from: Square, to: Square) => {
@@ -590,13 +732,20 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
   const handleSendChat = (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeRoom) return;
+    const actor = requireVerifiedUser();
+    if (!actor) return;
     const trimmed = chatInput.trim();
     if (!trimmed) return;
     setChatInput('');
-    sendWs({
-      type: 'room:chat',
+    void sendPvpChatMessage({
       roomId: activeRoom.id,
+      uid: actor.uid,
+      senderName: actor.displayName,
+      seat: seat || 'spectator',
       text: trimmed,
+    }).catch((err) => {
+      if (!mountedRef.current) return;
+      setErrorBanner(formatPvpFirestoreError(err, 'Gagal mengirim pesan obrolan.'));
     });
   };
 
@@ -631,8 +780,6 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
     const checkTag = activeRoom.inCheck ? ' · Skak' : '';
     return `Giliran ${turnName}${youTag}${checkTag}`;
   }, [activeRoom, seat]);
-
-  void playerToken;
 
   const myDelta =
     activeRoom?.eloSummary && (seat === 'w' || seat === 'b')
@@ -671,7 +818,7 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
           {!activeRoom && lobbyTab === 'rooms' && (
             <button
               type="button"
-              onClick={() => sendWs({ type: 'lobby:list' })}
+              onClick={attachLobbyListener}
               className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-3 text-xs font-semibold text-[var(--ink-main)] hover:bg-[var(--bg-inset)]"
             >
               <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
@@ -835,13 +982,27 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
                   </select>
                 </label>
 
+                {(!user || !user.emailVerified) && (
+                  <p className="rounded-lg border border-[var(--border)] bg-[var(--bg-inset)] px-3 py-2 text-xs text-[var(--ink-muted)]">
+                    Anda dapat melihat &amp; menonton meja secara langsung. Untuk membuat meja atau bermain,{' '}
+                    <button
+                      type="button"
+                      onClick={onOpenAccount}
+                      className="font-semibold text-[var(--accent)] underline-offset-4 hover:underline"
+                    >
+                      masuk dengan akun terverifikasi
+                    </button>
+                    .
+                  </p>
+                )}
+
                 <button
                   type="submit"
-                  disabled={connState !== 'connected'}
+                  disabled={connState !== 'connected' || busyAction || !user || !user.emailVerified}
                   className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-[var(--accent)] px-4 text-sm font-semibold text-[var(--accent-fg)] transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-50"
                 >
                   <Plus className="h-4 w-4" aria-hidden="true" />
-                  Buat Meja PvP
+                  {busyAction ? 'Membuat Meja...' : 'Buat Meja PvP'}
                 </button>
 
                 <div className="border-t border-[var(--border)] pt-4">
@@ -1353,7 +1514,7 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
               {activeRoom.status === 'playing' && (seat === 'w' || seat === 'b') && (
                 <button
                   type="button"
-                  onClick={() => sendWs({ type: 'room:resign', roomId: activeRoom.id })}
+                  onClick={handleResign}
                   className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[var(--err)] bg-[var(--bg-surface)] px-3 text-xs font-semibold text-[var(--err)] hover:bg-[var(--err-soft)]"
                 >
                   <Flag className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1363,7 +1524,7 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
               {activeRoom.status === 'finished' && (seat === 'w' || seat === 'b') && (
                 <button
                   type="button"
-                  onClick={() => sendWs({ type: 'room:rematch', roomId: activeRoom.id })}
+                  onClick={handleRematch}
                   className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 text-xs font-semibold text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]"
                 >
                   <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1572,7 +1733,7 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
                       />
                       <button
                         type="submit"
-                        disabled={connState !== 'connected'}
+                        disabled={connState !== 'connected' || !user || !user.emailVerified}
                         className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-lg bg-[var(--accent)] px-4 text-sm font-semibold text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
                       >
                         <Send className="h-3.5 w-3.5" aria-hidden="true" />

@@ -31,6 +31,18 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidRoomId(id) {
+      return id is string && id.size() >= 4 && id.size() <= 12 && id.matches('^[A-Z0-9]+$');
+    }
+
+    function isValidOptionalUid(val) {
+      return val is string && val.size() <= 128 && (val == '' || val.matches('^[a-zA-Z0-9_\\-]+$'));
+    }
+
+    function isValidOptionalSquare(val) {
+      return val is string && val.size() <= 2 && (val == '' || val.matches('^[a-h][1-8]$'));
+    }
+
     function isValidRankTier(tier) {
       return tier in ['Pemula', 'Amatir', 'Menengah', 'Mahir', 'Kandidat Master', 'Master Klub'];
     }
@@ -131,9 +143,7 @@ service cloud.firestore {
       return data.matchId is string
         && isValidId(data.matchId)
         && data.roomId is string
-        && data.roomId.size() >= 4
-        && data.roomId.size() <= 12
-        && data.roomId.matches('^[A-Z0-9]+$')
+        && isValidRoomId(data.roomId)
         && data.ownerId is string
         && isValidId(data.ownerId)
         && data.ownerId == request.auth.uid
@@ -161,6 +171,82 @@ service cloud.firestore {
         && data.movesCount is int
         && data.movesCount >= 0
         && data.movesCount <= 1000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPvpRoom(data) {
+      return isValidRoomId(data.id)
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 40
+        && isValidId(data.hostUid)
+        && data.status in ['waiting', 'playing', 'finished']
+        && data.rated is bool
+        && isValidTimeControl(data.timeControl)
+        && data.gameNumber is int
+        && data.gameNumber >= 1
+        && data.gameNumber <= 10000
+        && data.fen is string
+        && data.fen.size() >= 1
+        && data.fen.size() <= 200
+        && data.pgn is string
+        && data.pgn.size() <= 8000
+        && data.turn in ['w', 'b']
+        && data.history is list
+        && data.history.size() <= 500
+        && (data.history.size() == 0 || data.history[0] is string)
+        && isValidOptionalSquare(data.lastMoveFrom)
+        && isValidOptionalSquare(data.lastMoveTo)
+        && data.inCheck is bool
+        && data.winner in ['', 'w', 'b', 'd']
+        && data.resultText is string
+        && data.resultText.size() <= 140
+        && isValidOptionalUid(data.whiteUid)
+        && data.whiteName is string
+        && data.whiteName.size() <= 40
+        && (data.whiteUid == '' || data.whiteName.size() >= 1)
+        && isValidEloValue(data.whiteElo)
+        && isValidRankTier(data.whiteRankTier)
+        && data.whiteRankTier == expectedRankTier(data.whiteElo)
+        && isValidOptionalUid(data.blackUid)
+        && data.blackName is string
+        && data.blackName.size() <= 40
+        && (data.blackUid == '' || data.blackName.size() >= 1)
+        && isValidEloValue(data.blackElo)
+        && isValidRankTier(data.blackRankTier)
+        && data.blackRankTier == expectedRankTier(data.blackElo)
+        && data.hasEloSummary is bool
+        && isValidEloValue(data.whiteEloBefore)
+        && isValidEloValue(data.whiteEloAfter)
+        && data.whiteEloDelta is int
+        && data.whiteEloDelta == (data.whiteEloAfter - data.whiteEloBefore)
+        && data.whiteEloDelta >= -40
+        && data.whiteEloDelta <= 40
+        && isValidEloValue(data.blackEloBefore)
+        && isValidEloValue(data.blackEloAfter)
+        && data.blackEloDelta is int
+        && data.blackEloDelta == (data.blackEloAfter - data.blackEloBefore)
+        && data.blackEloDelta >= -40
+        && data.blackEloDelta <= 40
+        && data.spectatorCount is int
+        && data.spectatorCount >= 0
+        && data.spectatorCount <= 1000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPvpChatMessage(data) {
+      return isValidId(data.id)
+        && isValidRoomId(data.roomId)
+        && isValidId(data.senderUid)
+        && data.senderUid == request.auth.uid
+        && data.senderName is string
+        && data.senderName.size() >= 1
+        && data.senderName.size() <= 40
+        && data.seat in ['w', 'b', 'spectator']
+        && data.text is string
+        && data.text.size() >= 1
+        && data.text.size() <= 300
         && data.createdAt is timestamp;
     }
 
@@ -204,6 +290,87 @@ service cloud.firestore {
         && isValidCategoryEloTransition('blitzElo')
         && isValidCategoryEloTransition('rapidElo')
         && isValidStreakTransition();
+    }
+
+    function isJoinWhiteSeatAction() {
+      return existing().status == 'waiting'
+        && existing().whiteUid == ''
+        && existing().blackUid != request.auth.uid
+        && incoming().whiteUid == request.auth.uid
+        && incoming().status == (existing().blackUid != '' ? 'playing' : 'waiting')
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'whiteUid', 'whiteName', 'whiteElo', 'whiteRankTier', 'status', 'updatedAt'
+        ]);
+    }
+
+    function isJoinBlackSeatAction() {
+      return existing().status == 'waiting'
+        && existing().blackUid == ''
+        && existing().whiteUid != request.auth.uid
+        && incoming().blackUid == request.auth.uid
+        && incoming().status == (existing().whiteUid != '' ? 'playing' : 'waiting')
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'blackUid', 'blackName', 'blackElo', 'blackRankTier', 'status', 'updatedAt'
+        ]);
+    }
+
+    function isPvpMoveAction() {
+      let isWhiteTurn = existing().turn == 'w' && existing().whiteUid == request.auth.uid;
+      let isBlackTurn = existing().turn == 'b' && existing().blackUid == request.auth.uid;
+      return existing().status == 'playing'
+        && (isWhiteTurn || isBlackTurn)
+        && incoming().status in ['playing', 'finished']
+        && incoming().turn != existing().turn
+        && incoming().history.size() == existing().history.size() + 1
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'fen', 'pgn', 'turn', 'history', 'lastMoveFrom', 'lastMoveTo', 'inCheck',
+          'status', 'winner', 'resultText', 'hasEloSummary',
+          'whiteEloBefore', 'whiteEloAfter', 'whiteEloDelta',
+          'blackEloBefore', 'blackEloAfter', 'blackEloDelta', 'updatedAt'
+        ]);
+    }
+
+    function isPvpResignAction() {
+      let isWhite = existing().whiteUid == request.auth.uid;
+      let isBlack = existing().blackUid == request.auth.uid;
+      return existing().status == 'playing'
+        && (isWhite || isBlack)
+        && incoming().status == 'finished'
+        && incoming().winner == (isWhite ? 'b' : 'w')
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'winner', 'resultText', 'hasEloSummary',
+          'whiteEloBefore', 'whiteEloAfter', 'whiteEloDelta',
+          'blackEloBefore', 'blackEloAfter', 'blackEloDelta', 'updatedAt'
+        ]);
+    }
+
+    function isPvpRematchAction() {
+      let isParticipant = existing().whiteUid == request.auth.uid || existing().blackUid == request.auth.uid;
+      let expectedWhiteElo = existing().hasEloSummary ? existing().blackEloAfter : existing().blackElo;
+      let expectedBlackElo = existing().hasEloSummary ? existing().whiteEloAfter : existing().whiteElo;
+      return existing().status == 'finished'
+        && isParticipant
+        && existing().whiteUid != ''
+        && existing().blackUid != ''
+        && incoming().status == 'playing'
+        && incoming().gameNumber == existing().gameNumber + 1
+        && incoming().turn == 'w'
+        && incoming().history.size() == 0
+        && incoming().winner == ''
+        && incoming().hasEloSummary == false
+        && incoming().whiteUid == existing().blackUid
+        && incoming().blackUid == existing().whiteUid
+        && incoming().whiteElo == expectedWhiteElo
+        && incoming().blackElo == expectedBlackElo
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'gameNumber', 'fen', 'pgn', 'turn', 'history', 'lastMoveFrom', 'lastMoveTo',
+          'inCheck', 'winner', 'resultText',
+          'whiteUid', 'whiteName', 'whiteElo', 'whiteRankTier',
+          'blackUid', 'blackName', 'blackElo', 'blackRankTier',
+          'hasEloSummary',
+          'whiteEloBefore', 'whiteEloAfter', 'whiteEloDelta',
+          'blackEloBefore', 'blackEloAfter', 'blackEloDelta', 'updatedAt'
+        ]);
     }
 
     match /players/{uid} {
@@ -317,6 +484,99 @@ service cloud.firestore {
         );
       allow update: if false;
       allow delete: if false;
+    }
+
+    match /pvp_rooms/{roomId} {
+      allow get: if isValidRoomId(roomId)
+        && resource.data.status in ['waiting', 'playing', 'finished'];
+      allow list: if resource.data.status in ['waiting', 'playing'];
+      allow create: if isVerifiedUser()
+        && isValidRoomId(roomId)
+        && isValidPvpRoom(incoming())
+        && incoming().keys().hasAll([
+          'id', 'name', 'hostUid', 'status', 'rated', 'timeControl', 'gameNumber',
+          'fen', 'pgn', 'turn', 'history', 'lastMoveFrom', 'lastMoveTo', 'inCheck',
+          'winner', 'resultText',
+          'whiteUid', 'whiteName', 'whiteElo', 'whiteRankTier',
+          'blackUid', 'blackName', 'blackElo', 'blackRankTier',
+          'hasEloSummary',
+          'whiteEloBefore', 'whiteEloAfter', 'whiteEloDelta',
+          'blackEloBefore', 'blackEloAfter', 'blackEloDelta',
+          'spectatorCount', 'createdAt', 'updatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'id', 'name', 'hostUid', 'status', 'rated', 'timeControl', 'gameNumber',
+          'fen', 'pgn', 'turn', 'history', 'lastMoveFrom', 'lastMoveTo', 'inCheck',
+          'winner', 'resultText',
+          'whiteUid', 'whiteName', 'whiteElo', 'whiteRankTier',
+          'blackUid', 'blackName', 'blackElo', 'blackRankTier',
+          'hasEloSummary',
+          'whiteEloBefore', 'whiteEloAfter', 'whiteEloDelta',
+          'blackEloBefore', 'blackEloAfter', 'blackEloDelta',
+          'spectatorCount', 'createdAt', 'updatedAt'
+        ])
+        && incoming().id == roomId
+        && incoming().hostUid == request.auth.uid
+        && incoming().status == 'waiting'
+        && incoming().gameNumber == 1
+        && incoming().turn == 'w'
+        && incoming().history.size() == 0
+        && incoming().winner == ''
+        && incoming().hasEloSummary == false
+        && incoming().spectatorCount == 0
+        && (
+          (incoming().whiteUid == request.auth.uid && incoming().blackUid == '')
+          || (incoming().blackUid == request.auth.uid && incoming().whiteUid == '')
+        )
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidRoomId(roomId)
+        && isValidPvpRoom(incoming())
+        && incoming().id == existing().id
+        && incoming().hostUid == existing().hostUid
+        && incoming().rated == existing().rated
+        && incoming().timeControl == existing().timeControl
+        && incoming().spectatorCount == existing().spectatorCount
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isJoinWhiteSeatAction()
+          || isJoinBlackSeatAction()
+          || isPvpMoveAction()
+          || isPvpResignAction()
+          || isPvpRematchAction()
+        );
+      allow delete: if isVerifiedUser()
+        && isValidRoomId(roomId)
+        && existing().hostUid == request.auth.uid
+        && existing().status == 'waiting';
+
+      match /messages/{messageId} {
+        allow get: if isValidRoomId(roomId)
+          && isValidId(messageId)
+          && exists(/databases/$(database)/documents/pvp_rooms/$(roomId));
+        allow list: if exists(/databases/$(database)/documents/pvp_rooms/$(roomId));
+        allow create: if isVerifiedUser()
+          && isValidRoomId(roomId)
+          && isValidId(messageId)
+          && isValidPvpChatMessage(incoming())
+          && incoming().keys().hasAll(['id', 'roomId', 'senderUid', 'senderName', 'seat', 'text', 'createdAt'])
+          && incoming().keys().hasOnly(['id', 'roomId', 'senderUid', 'senderName', 'seat', 'text', 'createdAt'])
+          && incoming().id == messageId
+          && incoming().roomId == roomId
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/pvp_rooms/$(roomId))
+          && (
+            incoming().seat == 'spectator'
+            || (incoming().seat == 'w'
+              && get(/databases/$(database)/documents/pvp_rooms/$(roomId)).data.whiteUid == request.auth.uid)
+            || (incoming().seat == 'b'
+              && get(/databases/$(database)/documents/pvp_rooms/$(roomId)).data.blackUid == request.auth.uid)
+          );
+        allow update: if false;
+        allow delete: if false;
+      }
     }
   }
 }
