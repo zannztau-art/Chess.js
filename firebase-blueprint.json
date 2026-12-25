@@ -1,0 +1,224 @@
+{
+  "entities": {
+    "PlayerProfile": {
+      "title": "Player Profile",
+      "description": "Public non-PII chess player profile with ELO rating, rank tier, and aggregate record.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth user ID matching the document ID."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Public player display name shown in lobby and leaderboard."
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Optional HTTPS avatar URL or empty string."
+        },
+        "elo": {
+          "type": "number",
+          "description": "Current ELO rating bounded between 100 and 3500."
+        },
+        "peakElo": {
+          "type": "number",
+          "description": "Highest achieved ELO rating."
+        },
+        "gamesPlayed": {
+          "type": "number",
+          "description": "Total completed rated games."
+        },
+        "wins": {
+          "type": "number",
+          "description": "Total rated wins."
+        },
+        "losses": {
+          "type": "number",
+          "description": "Total rated losses."
+        },
+        "draws": {
+          "type": "number",
+          "description": "Total rated draws."
+        },
+        "rankTier": {
+          "type": "string",
+          "enum": ["Pemula", "Amatir", "Menengah", "Mahir", "Kandidat Master", "Master Klub"],
+          "description": "Computed rank tier label based on current ELO."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest profile update."
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "photoURL",
+        "elo",
+        "peakElo",
+        "gamesPlayed",
+        "wins",
+        "losses",
+        "draws",
+        "rankTier",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserPrivate": {
+      "title": "Private User Info",
+      "description": "Private PII isolated strictly to the account owner.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 254,
+          "format": "email"
+        },
+        "provider": {
+          "type": "string",
+          "enum": ["google", "password"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "provider", "createdAt", "updatedAt"]
+    },
+    "MatchRecord": {
+      "title": "Match Record",
+      "description": "Immutable completed PvP match history entry scoped to the owning player.",
+      "type": "object",
+      "properties": {
+        "matchId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "roomId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 12,
+          "pattern": "^[A-Z0-9]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "opponentName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "opponentUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "playerColor": {
+          "type": "string",
+          "enum": ["w", "b"]
+        },
+        "result": {
+          "type": "string",
+          "enum": ["win", "loss", "draw"]
+        },
+        "resultText": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "rated": {
+          "type": "boolean"
+        },
+        "eloBefore": {
+          "type": "number"
+        },
+        "eloAfter": {
+          "type": "number"
+        },
+        "eloDelta": {
+          "type": "number"
+        },
+        "opponentElo": {
+          "type": "number"
+        },
+        "timeControl": {
+          "type": "string",
+          "enum": ["bullet", "blitz", "rapid", "classic", "unlimited"]
+        },
+        "pgn": {
+          "type": "string",
+          "maxLength": 8000
+        },
+        "movesCount": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "matchId",
+        "roomId",
+        "ownerId",
+        "opponentName",
+        "opponentUid",
+        "playerColor",
+        "result",
+        "resultText",
+        "rated",
+        "eloBefore",
+        "eloAfter",
+        "eloDelta",
+        "opponentElo",
+        "timeControl",
+        "pgn",
+        "movesCount",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/players/{uid}": {
+      "schema": { "$ref": "#/entities/PlayerProfile" },
+      "description": "Public leaderboard profiles (no PII / email)."
+    },
+    "/users_private/{uid}": {
+      "schema": { "$ref": "#/entities/UserPrivate" },
+      "description": "Owner-only private PII account metadata."
+    },
+    "/matches/{matchId}": {
+      "schema": { "$ref": "#/entities/MatchRecord" },
+      "description": "Immutable completed match records owned by the player who saved them."
+    }
+  }
+}

@@ -1,0 +1,266 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: deny everything by default.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidRankTier(tier) {
+      return tier in ['Pemula', 'Amatir', 'Menengah', 'Mahir', 'Kandidat Master', 'Master Klub'];
+    }
+
+    function expectedRankTier(elo) {
+      return elo < 900 ? 'Pemula'
+        : elo < 1200 ? 'Amatir'
+        : elo < 1500 ? 'Menengah'
+        : elo < 1800 ? 'Mahir'
+        : elo < 2100 ? 'Kandidat Master'
+        : 'Master Klub';
+    }
+
+    function isValidTimeControl(tc) {
+      return tc in ['bullet', 'blitz', 'rapid', 'classic', 'unlimited'];
+    }
+
+    function isValidPhotoUrl(url) {
+      return url is string && url.size() <= 500 && (url == '' || url.matches('^https://.*'));
+    }
+
+    function isValidPlayerProfile(data) {
+      return data.uid is string
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 40
+        && data.displayName.matches('.*\\S.*')
+        && isValidPhotoUrl(data.photoURL)
+        && data.elo is int
+        && data.elo >= 100
+        && data.elo <= 3500
+        && data.peakElo is int
+        && data.peakElo >= data.elo
+        && data.peakElo <= 3500
+        && data.gamesPlayed is int
+        && data.gamesPlayed >= 0
+        && data.wins is int
+        && data.wins >= 0
+        && data.losses is int
+        && data.losses >= 0
+        && data.draws is int
+        && data.draws >= 0
+        && (data.wins + data.losses + data.draws) == data.gamesPlayed
+        && isValidRankTier(data.rankTier)
+        && data.rankTier == expectedRankTier(data.elo)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivate(data) {
+      return data.uid is string
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 254
+        && data.email.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$')
+        && data.provider in ['google', 'password']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMatchRecord(data) {
+      return data.matchId is string
+        && isValidId(data.matchId)
+        && data.roomId is string
+        && data.roomId.size() >= 4
+        && data.roomId.size() <= 12
+        && data.roomId.matches('^[A-Z0-9]+$')
+        && data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.opponentName is string
+        && data.opponentName.size() >= 1
+        && data.opponentName.size() <= 40
+        && data.opponentUid is string
+        && data.opponentUid.size() <= 128
+        && data.playerColor in ['w', 'b']
+        && data.result in ['win', 'loss', 'draw']
+        && data.resultText is string
+        && data.resultText.size() >= 1
+        && data.resultText.size() <= 120
+        && data.rated is bool
+        && data.eloBefore is int
+        && data.eloBefore >= 100
+        && data.eloBefore <= 3500
+        && data.eloAfter is int
+        && data.eloAfter >= 100
+        && data.eloAfter <= 3500
+        && data.eloDelta is int
+        && data.eloDelta == (data.eloAfter - data.eloBefore)
+        && data.eloDelta >= -40
+        && data.eloDelta <= 40
+        && data.opponentElo is int
+        && data.opponentElo >= 100
+        && data.opponentElo <= 3500
+        && isValidTimeControl(data.timeControl)
+        && data.pgn is string
+        && data.pgn.size() <= 8000
+        && data.movesCount is int
+        && data.movesCount >= 0
+        && data.movesCount <= 1000
+        && data.createdAt is timestamp;
+    }
+
+    function isProfileInfoUpdate() {
+      return incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'updatedAt']);
+    }
+
+    function isRatedMatchStatUpdate() {
+      return incoming().diff(existing()).affectedKeys().hasOnly([
+          'elo', 'peakElo', 'gamesPlayed', 'wins', 'losses', 'draws', 'rankTier', 'updatedAt'
+        ])
+        && incoming().gamesPlayed == existing().gamesPlayed + 1
+        && incoming().wins >= existing().wins
+        && incoming().wins <= existing().wins + 1
+        && incoming().losses >= existing().losses
+        && incoming().losses <= existing().losses + 1
+        && incoming().draws >= existing().draws
+        && incoming().draws <= existing().draws + 1
+        && incoming().elo >= existing().elo - 40
+        && incoming().elo <= existing().elo + 40
+        && incoming().peakElo == (incoming().elo > existing().peakElo ? incoming().elo : existing().peakElo);
+    }
+
+    match /players/{uid} {
+      allow get: if isValidId(uid);
+      allow list: if resource.data.elo >= 100 && resource.data.elo <= 3500;
+      allow create: if isVerifiedUser()
+        && isValidId(uid)
+        && isOwner(uid)
+        && isValidPlayerProfile(incoming())
+        && incoming().keys().hasAll([
+          'uid', 'displayName', 'photoURL', 'elo', 'peakElo',
+          'gamesPlayed', 'wins', 'losses', 'draws', 'rankTier', 'createdAt', 'updatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'uid', 'displayName', 'photoURL', 'elo', 'peakElo',
+          'gamesPlayed', 'wins', 'losses', 'draws', 'rankTier', 'createdAt', 'updatedAt'
+        ])
+        && incoming().uid == uid
+        && incoming().elo == 1200
+        && incoming().peakElo == 1200
+        && incoming().gamesPlayed == 0
+        && incoming().wins == 0
+        && incoming().losses == 0
+        && incoming().draws == 0
+        && incoming().rankTier == 'Menengah'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(uid)
+        && isOwner(uid)
+        && isValidPlayerProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isProfileInfoUpdate() || isRatedMatchStatUpdate());
+      allow delete: if false;
+    }
+
+    match /users_private/{uid} {
+      allow get: if isValidId(uid) && isOwner(uid);
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(uid)
+        && isOwner(uid)
+        && isValidUserPrivate(incoming())
+        && incoming().keys().hasAll(['uid', 'email', 'provider', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['uid', 'email', 'provider', 'createdAt', 'updatedAt'])
+        && incoming().uid == uid
+        && incoming().email == request.auth.token.email
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(uid)
+        && isOwner(uid)
+        && isValidUserPrivate(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().email == request.auth.token.email
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'provider', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /matches/{matchId} {
+      allow get: if isValidId(matchId) && isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(matchId)
+        && isValidMatchRecord(incoming())
+        && incoming().keys().hasAll([
+          'matchId', 'roomId', 'ownerId', 'opponentName', 'opponentUid',
+          'playerColor', 'result', 'resultText', 'rated', 'eloBefore',
+          'eloAfter', 'eloDelta', 'opponentElo', 'timeControl', 'pgn', 'movesCount', 'createdAt'
+        ])
+        && incoming().keys().hasOnly([
+          'matchId', 'roomId', 'ownerId', 'opponentName', 'opponentUid',
+          'playerColor', 'result', 'resultText', 'rated', 'eloBefore',
+          'eloAfter', 'eloDelta', 'opponentElo', 'timeControl', 'pgn', 'movesCount', 'createdAt'
+        ])
+        && incoming().matchId == matchId
+        && incoming().createdAt == request.time
+        && (
+          (!incoming().rated && incoming().eloDelta == 0)
+          || (
+            incoming().rated
+            && existsAfter(/databases/$(database)/documents/players/$(request.auth.uid))
+            && getAfter(/databases/$(database)/documents/players/$(request.auth.uid)).data.elo == incoming().eloAfter
+            && get(/databases/$(database)/documents/players/$(request.auth.uid)).data.elo == incoming().eloBefore
+            && getAfter(/databases/$(database)/documents/players/$(request.auth.uid)).data.gamesPlayed
+              == get(/databases/$(database)/documents/players/$(request.auth.uid)).data.gamesPlayed + 1
+            && (
+              (incoming().result == 'win'
+                && getAfter(/databases/$(database)/documents/players/$(request.auth.uid)).data.wins
+                  == get(/databases/$(database)/documents/players/$(request.auth.uid)).data.wins + 1)
+              || (incoming().result == 'loss'
+                && getAfter(/databases/$(database)/documents/players/$(request.auth.uid)).data.losses
+                  == get(/databases/$(database)/documents/players/$(request.auth.uid)).data.losses + 1)
+              || (incoming().result == 'draw'
+                && getAfter(/databases/$(database)/documents/players/$(request.auth.uid)).data.draws
+                  == get(/databases/$(database)/documents/players/$(request.auth.uid)).data.draws + 1)
+            )
+          )
+        );
+      allow update: if false;
+      allow delete: if false;
+    }
+  }
+}

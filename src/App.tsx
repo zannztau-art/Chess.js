@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Chess, type Move, type PieceSymbol, type Square } from 'chess.js';
-import { Download, Moon, Pause, Play, RotateCcw, Sun, Undo2, ArrowUpDown } from 'lucide-react';
+import { Download, Moon, Pause, Play, RotateCcw, Sun, Undo2, ArrowUpDown, User } from 'lucide-react';
 import {
   detectOpening,
   evalToPercentage,
@@ -29,6 +29,9 @@ import { ScoresheetPanel } from './components/ScoresheetPanel';
 import { PromotionModal } from './components/PromotionModal';
 import { AndroidProjectView } from './components/AndroidProjectView';
 import { LobbyView } from './components/LobbyView';
+import { AccountModal } from './components/AccountModal';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { AuthProvider, useAuth } from './contexts/AuthContext';
 
 type AppView = 'simulator' | 'lobby' | 'android';
 type RightTab = 'chat' | 'code' | 'scoresheet';
@@ -36,6 +39,18 @@ type RightTab = 'chat' | 'code' | 'scoresheet';
 const SESSION_KEY = 'klub_catur_api_cfg';
 
 export default function App() {
+  return (
+    <ErrorBoundary>
+      <AuthProvider>
+        <AppContent />
+      </AuthProvider>
+    </ErrorBoundary>
+  );
+}
+
+function AppContent() {
+  const { user, profile } = useAuth();
+  const [accountOpen, setAccountOpen] = useState(false);
   const gameRef = useRef<Chess>(new Chess());
   const nextIdRef = useRef(1);
   const aiTimerRef = useRef<number | null>(null);
@@ -754,17 +769,50 @@ export default function App() {
             </button>
           </nav>
 
-          <button
-            type="button"
-            onClick={handleHeaderDownload}
-            disabled={downloadingZip}
-            aria-label="Unduh ZIP proyek Android"
-            className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-[var(--accent)] px-2.5 text-xs font-semibold text-[var(--accent-fg)] transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-60 sm:min-h-[40px] sm:px-4 sm:text-sm"
-          >
-            <Download className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true" />
-            <span className="hidden sm:inline">{downloadingZip ? 'Menyiapkan...' : 'Unduh ZIP'}</span>
-            <span className="sm:hidden">ZIP</span>
-          </button>
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+            <button
+              type="button"
+              onClick={() => setAccountOpen(true)}
+              aria-label={user && profile ? `Akun ${profile.displayName} (${profile.elo} ELO)` : 'Masuk ke akun'}
+              className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--bg-page)] px-2 text-xs font-semibold text-[var(--ink-main)] transition-colors hover:bg-[var(--bg-inset)] sm:min-h-[40px] sm:px-3"
+            >
+              {user && profile ? (
+                <>
+                  {profile.photoURL ? (
+                    <img
+                      src={profile.photoURL}
+                      alt={profile.displayName}
+                      referrerPolicy="no-referrer"
+                      className="h-5 w-5 rounded-full object-cover"
+                    />
+                  ) : (
+                    <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[var(--accent)] text-[10px] font-bold text-[var(--accent-fg)]">
+                      {profile.displayName.slice(0, 1).toUpperCase()}
+                    </span>
+                  )}
+                  <span className="hidden max-w-[90px] truncate md:inline">{profile.displayName}</span>
+                  <span className="hidden font-mono text-[var(--accent)] sm:inline">{profile.elo}</span>
+                </>
+              ) : (
+                <>
+                  <User className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true" />
+                  <span className="hidden sm:inline">Masuk</span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleHeaderDownload}
+              disabled={downloadingZip}
+              aria-label="Unduh ZIP proyek Android"
+              className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-[var(--accent)] px-2.5 text-xs font-semibold text-[var(--accent-fg)] transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-60 sm:min-h-[40px] sm:px-4 sm:text-sm"
+            >
+              <Download className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true" />
+              <span className="hidden sm:inline">{downloadingZip ? 'Menyiapkan...' : 'Unduh ZIP'}</span>
+              <span className="sm:hidden">ZIP</span>
+            </button>
+          </div>
         </div>
       </header>
 
@@ -772,7 +820,7 @@ export default function App() {
         {view === 'android' ? (
           <AndroidProjectView files={androidFiles} />
         ) : view === 'lobby' ? (
-          <LobbyView initialRoomCode={initialRoomCode} />
+          <LobbyView initialRoomCode={initialRoomCode} onOpenAccount={() => setAccountOpen(true)} />
         ) : (
           <div className="space-y-6">
             {/* Compact workspace toolbar */}
@@ -1112,6 +1160,8 @@ export default function App() {
           setLegalTargets([]);
         }}
       />
+
+      <AccountModal open={accountOpen} onClose={() => setAccountOpen(false)} />
     </div>
   );
 }

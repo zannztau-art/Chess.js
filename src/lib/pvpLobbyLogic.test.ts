@@ -57,15 +57,34 @@ test('PvpLobbyManager enforces turn order, legal moves, and checkmate', () => {
   assert.equal(mate.ok, true);
   if (!mate.ok) return;
   assert.equal(mate.room.status, 'finished');
+  assert.equal(mate.room.winner, 'b');
   assert.match(mate.room.resultText, /SKAKMAT/);
+  assert.ok(mate.room.eloSummary);
+  assert.equal(mate.room.eloSummary.whiteDelta, -16);
+  assert.equal(mate.room.eloSummary.blackDelta, 16);
 });
 
 test('PvpLobbyManager supports reconnection via playerToken, resign, and rematch swap', () => {
   const manager = new PvpLobbyManager();
-  const host = manager.createRoom({ playerName: 'Host', preferredColor: 'w' });
-  const guest = manager.joinRoom({ roomId: host.room.id, playerName: 'Guest' });
+  const host = manager.createRoom({
+    playerName: 'Host',
+    preferredColor: 'w',
+    rated: true,
+    timeControl: 'blitz',
+    uid: 'uid_host',
+    elo: 1400,
+  });
+  const guest = manager.joinRoom({
+    roomId: host.room.id,
+    playerName: 'Guest',
+    uid: 'uid_guest',
+    elo: 1200,
+  });
   assert.equal(guest.ok, true);
   if (!guest.ok) return;
+  assert.equal(guest.room.timeControl, 'blitz');
+  assert.equal(guest.room.players.w?.rankTier, 'Menengah');
+  assert.equal(guest.room.gameNumber, 1);
 
   const afterDisc = manager.markDisconnected(host.room.id, 'w', host.playerToken);
   assert.equal(afterDisc?.players.w?.connected, false);
@@ -84,12 +103,38 @@ test('PvpLobbyManager supports reconnection via playerToken, resign, and rematch
   assert.equal(resigned.ok, true);
   if (!resigned.ok) return;
   assert.equal(resigned.room.status, 'finished');
+  assert.equal(resigned.room.winner, 'b');
+  assert.ok(resigned.room.eloSummary);
+  assert.ok(resigned.room.eloSummary.blackDelta > resigned.room.eloSummary.whiteDelta);
 
   const rematch = manager.rematch({ roomId: host.room.id, playerToken: guest.playerToken });
   assert.equal(rematch.ok, true);
   if (!rematch.ok) return;
   assert.equal(rematch.room.status, 'playing');
-  // Seats swapped on rematch
+  assert.equal(rematch.room.gameNumber, 2);
+  // Seats swapped on rematch and carry forward updated ELO
   assert.equal(rematch.room.players.w?.name, 'Guest');
   assert.equal(rematch.room.players.b?.name, 'Host');
+  assert.equal(rematch.room.players.w?.elo, resigned.room.eloSummary.blackAfter);
+  assert.equal(rematch.room.players.b?.elo, resigned.room.eloSummary.whiteAfter);
+});
+
+test('PvpLobbyManager omits ELO summary for casual unrated rooms', () => {
+  const manager = new PvpLobbyManager();
+  const host = manager.createRoom({
+    playerName: 'Santai 1',
+    preferredColor: 'w',
+    rated: false,
+    timeControl: 'unlimited',
+  });
+  const guest = manager.joinRoom({ roomId: host.room.id, playerName: 'Santai 2' });
+  assert.equal(guest.ok, true);
+  if (!guest.ok) return;
+
+  const resigned = manager.resign({ roomId: host.room.id, playerToken: host.playerToken });
+  assert.equal(resigned.ok, true);
+  if (!resigned.ok) return;
+  assert.equal(resigned.room.rated, false);
+  assert.equal(resigned.room.timeControl, 'unlimited');
+  assert.equal(resigned.room.eloSummary, null);
 });

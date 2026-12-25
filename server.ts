@@ -199,6 +199,10 @@ async function startServer() {
           name: msg.name,
           playerName: msg.playerName,
           preferredColor: msg.preferredColor,
+          rated: msg.rated,
+          timeControl: msg.timeControl,
+          uid: msg.uid,
+          elo: msg.elo,
         });
         session.roomId = created.room.id;
         session.seat = created.seat;
@@ -220,6 +224,8 @@ async function startServer() {
           roomId: msg.roomId,
           playerName: msg.playerName,
           playerToken: msg.playerToken,
+          uid: msg.uid,
+          elo: msg.elo,
         });
         if (!joined.ok) {
           safeSend(ws, { type: 'room:error', error: joined.error });
