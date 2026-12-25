@@ -488,7 +488,7 @@ service cloud.firestore {
 
     match /pvp_rooms/{roomId} {
       allow get: if isValidRoomId(roomId)
-        && resource.data.status in ['waiting', 'playing', 'finished'];
+        && (resource == null || resource.data.status in ['waiting', 'playing', 'finished']);
       allow list: if resource.data.status in ['waiting', 'playing'];
       allow create: if isVerifiedUser()
         && isValidRoomId(roomId)

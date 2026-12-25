@@ -82,6 +82,16 @@ type TimeFilter = 'all' | TimeControl;
 
 export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount }: LobbyViewProps) {
   const { authReady, user, profile, setLocalProfile } = useAuth();
+  const { t } = useLanguage();
+
+  const timeControlLabel = useCallback(
+    (tc: TimeControl): string => {
+      if (tc === 'classic') return t('pvpTimeClassic');
+      if (tc === 'unlimited') return t('pvpTimeUnlimited');
+      return TIME_CONTROL_LABELS[tc];
+    },
+    [t]
+  );
 
   const mountedRef = useRef(true);
   const chatLogRef = useRef<HTMLDivElement>(null);
@@ -186,15 +196,13 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
     } catch (err) {
       if (mountedRef.current) {
         setLeaderboardError(
-          isQuotaExceededError(err)
-            ? formatQuotaErrorMessage()
-            : 'Gagal memuat papan peringkat dari database.'
+          isQuotaExceededError(err) ? formatQuotaErrorMessage() : t('pvpLbError')
         );
       }
     } finally {
       if (mountedRef.current) setLeaderboardLoading(false);
     }
-  }, []);
+  }, [t]);
 
   const loadMatchHistory = useCallback(async (uid: string) => {
     setHistoryLoading(true);
@@ -205,15 +213,13 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
     } catch (err) {
       if (mountedRef.current) {
         setHistoryError(
-          isQuotaExceededError(err)
-            ? formatQuotaErrorMessage()
-            : 'Gagal memuat riwayat pertandingan.'
+          isQuotaExceededError(err) ? formatQuotaErrorMessage() : t('pvpHistError')
         );
       }
     } finally {
       if (mountedRef.current) setHistoryLoading(false);
     }
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     if (lobbyTab === 'leaderboard' && authReady) {
@@ -330,7 +336,7 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
       (nextRoom) => {
         if (!mountedRef.current) return;
         if (!nextRoom) {
-          setErrorBanner('Meja ini telah ditutup oleh pembuatnya.');
+          setErrorBanner(t('pvpErrRoomClosed'));
           setActiveRoom(null);
           setActiveRoomIdState('');
           setSeat(null);
@@ -422,7 +428,7 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
     if (seat !== 'w' && seat !== 'b') return;
     if (!user || !user.emailVerified || !profile) {
       if (activeRoom.rated) {
-        setMatchSaveNote('Masuk dengan akun terverifikasi agar skor ELO tersimpan ke papan peringkat.');
+        setMatchSaveNote(t('pvpNeedVerifySave'));
       }
       return;
     }
@@ -446,7 +452,7 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
         : activeRoom.eloSummary.blackDelta
       : 0;
 
-    setMatchSaveNote('Menyimpan hasil pertandingan ke akun Anda...');
+    setMatchSaveNote(t('pvpSavingMatch'));
     void recordMatchOutcome({
       uid: user.uid,
       matchId,
@@ -456,7 +462,7 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
       opponentElo: opponent.elo,
       playerColor: seat,
       result: outcome,
-      resultText: activeRoom.resultText || 'Pertandingan selesai.',
+      resultText: activeRoom.resultText || t('pvpGameFinished'),
       rated: activeRoom.rated,
       timeControl: activeRoom.timeControl,
       pgn: activeRoom.pgn,
@@ -471,22 +477,20 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
         if (res.saved) {
           setMatchSaveNote(
             activeRoom.rated
-              ? `Hasil tersimpan · Perubahan ELO: ${formatEloDelta(res.eloDelta)}`
-              : 'Pertandingan santai disimpan ke riwayat.'
+              ? t('pvpSavedRated', { delta: formatEloDelta(res.eloDelta) })
+              : t('pvpSavedCasual')
           );
         } else {
-          setMatchSaveNote('Hasil pertandingan ini sudah tercatat sebelumnya.');
+          setMatchSaveNote(t('pvpAlreadySaved'));
         }
       })
       .catch((err) => {
         if (!mountedRef.current) return;
         setMatchSaveNote(
-          isQuotaExceededError(err)
-            ? formatQuotaErrorMessage()
-            : 'Gagal menyimpan hasil ke cloud saat ini.'
+          isQuotaExceededError(err) ? formatQuotaErrorMessage() : t('pvpSaveFailed')
         );
       });
-  }, [activeRoom, seat, user, profile, setLocalProfile]);
+  }, [activeRoom, seat, user, profile, setLocalProfile, t]);
 
   const game = useMemo(() => {
     if (!activeRoom) return new Chess();
@@ -508,7 +512,6 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
       (seat === 'w' || seat === 'b') &&
       activeRoom.turn === seat
   );
-  const { t } = useLanguage();
   const [manualFlipOffset, setManualFlipOffset] = useState(false);
   const [isBoardFlipping, setIsBoardFlipping] = useState(false);
   const activeRoomId = activeRoom?.id ?? '';
@@ -537,9 +540,8 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
 
   const requireVerifiedUser = (): { uid: string; displayName: string; elo: number } | null => {
     if (!user || !user.emailVerified) {
-      setErrorBanner(
-        'Silakan masuk dengan akun Google atau email terverifikasi untuk membuat meja, bermain, atau mengirim pesan.'
-      );
+      setErrorBanner(t('pvpErrNeedAuth'));
+      if (!user) onOpenAccount();
       return null;
     }
     return {
@@ -581,7 +583,7 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
       })
       .catch((err) => {
         if (!mountedRef.current) return;
-        setErrorBanner(formatPvpFirestoreError(err, 'Gagal membuat meja PvP baru.'));
+        setErrorBanner(formatPvpFirestoreError(err, t('pvpErrCreate')));
       })
       .finally(() => {
         if (mountedRef.current) setBusyAction(false);
@@ -591,7 +593,7 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
   const handleJoinRoom = (code: string) => {
     const clean = normalizeRoomCode(code);
     if (!clean) {
-      setErrorBanner('Masukkan kode meja terlebih dahulu.');
+      setErrorBanner(t('pvpErrNeedCode'));
       return;
     }
     if (busyAction) return;
@@ -614,7 +616,7 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
         setRoomChat([]);
         setMatchSaveNote('');
         if (!canSit && res.seat === 'spectator' && res.room.status === 'waiting') {
-          showNotice('Masuk dengan akun terverifikasi untuk mengambil kursi pemain.');
+          showNotice(t('pvpNeedAuthToSit'));
         }
         try {
           sessionStorage.setItem(SESSION_ROOM_KEY, JSON.stringify({ roomId: res.room.id }));
@@ -624,7 +626,7 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
       })
       .catch((err) => {
         if (!mountedRef.current) return;
-        setErrorBanner(formatPvpFirestoreError(err, 'Gagal bergabung ke meja PvP.'));
+        setErrorBanner(formatPvpFirestoreError(err, t('pvpErrJoin')));
       })
       .finally(() => {
         if (mountedRef.current) setBusyAction(false);
@@ -669,7 +671,7 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
       promotion,
     }).catch((err) => {
       if (!mountedRef.current) return;
-      setErrorBanner(formatPvpFirestoreError(err, 'Gagal menyimpan langkah ke Firestore.'));
+      setErrorBanner(formatPvpFirestoreError(err, t('pvpErrMove')));
     });
   };
 
@@ -678,7 +680,7 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
     setErrorBanner('');
     void resignPvpRoom({ roomId: activeRoom.id, uid: user.uid }).catch((err) => {
       if (!mountedRef.current) return;
-      setErrorBanner(formatPvpFirestoreError(err, 'Gagal memproses penyerahan.'));
+      setErrorBanner(formatPvpFirestoreError(err, t('pvpErrResign')));
     });
   };
 
@@ -689,7 +691,7 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
     prevHistoryLenRef.current = 0;
     void rematchPvpRoom({ roomId: activeRoom.id, uid: user.uid }).catch((err) => {
       if (!mountedRef.current) return;
-      setErrorBanner(formatPvpFirestoreError(err, 'Gagal memulai tanding ulang.'));
+      setErrorBanner(formatPvpFirestoreError(err, t('pvpErrRematch')));
     });
   };
 
@@ -745,16 +747,16 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
       text: trimmed,
     }).catch((err) => {
       if (!mountedRef.current) return;
-      setErrorBanner(formatPvpFirestoreError(err, 'Gagal mengirim pesan obrolan.'));
+      setErrorBanner(formatPvpFirestoreError(err, t('pvpErrChat')));
     });
   };
 
   const copyText = async (text: string, label: string) => {
     try {
       await navigator.clipboard.writeText(text);
-      showNotice(`${label} disalin.`);
+      showNotice(t('pvpCopied', { label }));
     } catch {
-      setErrorBanner(`Gagal menyalin ${label}.`);
+      setErrorBanner(t('pvpCopyFailed', { label }));
     }
   };
 
@@ -762,24 +764,24 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
 
   const connLabel =
     connState === 'connected'
-      ? 'Terhubung'
+      ? t('pvpConnected')
       : connState === 'connecting'
-        ? 'Menghubungkan...'
-        : 'Terputus';
+        ? t('pvpConnecting')
+        : t('pvpDisconnected');
 
   const statusHeadline = useMemo(() => {
     if (!activeRoom) return '';
     if (activeRoom.status === 'waiting') {
-      return `Menunggu lawan bergabung ke meja ${activeRoom.id}...`;
+      return t('pvpWaitingOpponent', { id: activeRoom.id });
     }
     if (activeRoom.status === 'finished') {
-      return activeRoom.resultText || 'Permainan selesai.';
+      return activeRoom.resultText || t('pvpGameFinished');
     }
-    const turnName = activeRoom.turn === 'w' ? 'Putih' : 'Hitam';
-    const youTag = seat === activeRoom.turn ? ' (Giliran Anda)' : '';
-    const checkTag = activeRoom.inCheck ? ' · Skak' : '';
-    return `Giliran ${turnName}${youTag}${checkTag}`;
-  }, [activeRoom, seat]);
+    const turnName = activeRoom.turn === 'w' ? t('whiteSide') : t('blackSide');
+    const youTag = seat === activeRoom.turn ? t('pvpYourTurnTag') : '';
+    const checkTag = activeRoom.inCheck ? t('pvpCheckTag') : '';
+    return t('pvpTurnStatus', { side: turnName, you: youTag, check: checkTag });
+  }, [activeRoom, seat, t]);
 
   const myDelta =
     activeRoom?.eloSummary && (seat === 'w' || seat === 'b')
@@ -793,10 +795,10 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
       <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[var(--border)] pb-5">
         <div>
           <h1 className="font-display text-2xl font-bold tracking-tight text-[var(--ink-main)] sm:text-3xl">
-            Lobby PvP &amp; Peringkat ELO
+            {t('pvpTitle')}
           </h1>
           <p className="mt-1 text-sm text-[var(--ink-muted)]">
-            Mainkan catur online berperingkat atau santai, pantau papan peringkat, dan simpan riwayat Anda.
+            {t('pvpSubtitle')}
           </p>
         </div>
 
@@ -822,7 +824,7 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
               className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-3 text-xs font-semibold text-[var(--ink-main)] hover:bg-[var(--bg-inset)]"
             >
               <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-              Muat Ulang
+              {t('pvpRefresh')}
             </button>
           )}
         </div>
@@ -852,14 +854,14 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div
               role="tablist"
-              aria-label="Bagian lobby PvP"
+              aria-label={t('pvpTabsAria')}
               className="grid w-full max-w-lg grid-cols-3 gap-1 rounded-lg border border-[var(--border)] bg-[var(--bg-inset)] p-1"
             >
               {(
                 [
-                  ['rooms', 'Meja PvP', Users],
-                  ['leaderboard', 'Peringkat', Trophy],
-                  ['history', 'Riwayat', History],
+                  ['rooms', t('pvpTabRooms'), Users],
+                  ['leaderboard', t('pvpTabLeaderboard'), Trophy],
+                  ['history', t('pvpTabHistory'), History],
                 ] as const
               ).map(([id, label, Icon]) => (
                 <button
@@ -898,7 +900,7 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
                 className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5 text-xs font-semibold text-[var(--ink-main)] hover:bg-[var(--bg-inset)]"
               >
                 <Award className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
-                Masuk untuk Simpan ELO
+                {t('hubLoginCta')}
               </button>
             )}
           </div>
@@ -911,50 +913,50 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
                 className="space-y-4 rounded-xl border border-[var(--border)] bg-[var(--bg-surface)] p-5"
               >
                 <h2 className="font-display text-lg font-semibold text-[var(--ink-main)]">
-                  Buat Meja Baru
+                  {t('pvpCreateTitle')}
                 </h2>
 
                 <label className="flex flex-col gap-1">
-                  <span className="text-xs font-semibold text-[var(--ink-muted)]">Nama Anda</span>
+                  <span className="text-xs font-semibold text-[var(--ink-muted)]">{t('pvpYourName')}</span>
                   <input
                     type="text"
                     maxLength={24}
                     value={playerName}
                     onChange={(e) => setPlayerName(e.target.value)}
-                    placeholder="Contoh: Andi"
+                    placeholder={t('pvpYourNamePlaceholder')}
                     className="min-h-[42px] rounded-lg border border-[var(--border)] bg-[var(--bg-page)] px-3 text-sm text-[var(--ink-main)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
                   />
                 </label>
 
                 <label className="flex flex-col gap-1">
                   <span className="text-xs font-semibold text-[var(--ink-muted)]">
-                    Nama Meja (opsional)
+                    {t('pvpRoomName')}
                   </span>
                   <input
                     type="text"
                     maxLength={40}
                     value={roomName}
                     onChange={(e) => setRoomName(e.target.value)}
-                    placeholder="Contoh: Duel Rapid Malam"
+                    placeholder={t('pvpRoomNamePlaceholder')}
                     className="min-h-[42px] rounded-lg border border-[var(--border)] bg-[var(--bg-page)] px-3 text-sm text-[var(--ink-main)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
                   />
                 </label>
 
                 <div className="grid grid-cols-2 gap-3">
                   <label className="flex flex-col gap-1">
-                    <span className="text-xs font-semibold text-[var(--ink-muted)]">Jenis (ELO)</span>
+                    <span className="text-xs font-semibold text-[var(--ink-muted)]">{t('pvpTypeLabel')}</span>
                     <select
                       value={roomRated ? 'rated' : 'casual'}
                       onChange={(e) => setRoomRated(e.target.value === 'rated')}
                       className="min-h-[42px] w-full rounded-lg border border-[var(--border)] bg-[var(--bg-page)] px-2.5 text-xs font-medium text-[var(--ink-main)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
                     >
-                      <option value="rated">Berperingkat</option>
-                      <option value="casual">Santai</option>
+                      <option value="rated">{t('pvpRated')}</option>
+                      <option value="casual">{t('pvpCasual')}</option>
                     </select>
                   </label>
 
                   <label className="flex flex-col gap-1">
-                    <span className="text-xs font-semibold text-[var(--ink-muted)]">Kontrol Waktu</span>
+                    <span className="text-xs font-semibold text-[var(--ink-muted)]">{t('pvpTimeControl')}</span>
                     <select
                       value={timeControl}
                       onChange={(e) => setTimeControl(e.target.value as TimeControl)}
@@ -962,7 +964,7 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
                     >
                       {(Object.keys(TIME_CONTROL_LABELS) as TimeControl[]).map((tc) => (
                         <option key={tc} value={tc}>
-                          {TIME_CONTROL_LABELS[tc]}
+                          {timeControlLabel(tc)}
                         </option>
                       ))}
                     </select>
@@ -970,44 +972,44 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
                 </div>
 
                 <label className="flex flex-col gap-1">
-                  <span className="text-xs font-semibold text-[var(--ink-muted)]">Pilih Warna</span>
+                  <span className="text-xs font-semibold text-[var(--ink-muted)]">{t('pvpColorLabel')}</span>
                   <select
                     value={preferredColor}
                     onChange={(e) => setPreferredColor(e.target.value as 'random' | 'w' | 'b')}
                     className="min-h-[42px] rounded-lg border border-[var(--border)] bg-[var(--bg-page)] px-3 text-sm text-[var(--ink-main)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
                   >
-                    <option value="random">Acak (Putih / Hitam)</option>
-                    <option value="w">Putih (Jalan dulu)</option>
-                    <option value="b">Hitam</option>
+                    <option value="random">{t('pvpColorRandom')}</option>
+                    <option value="w">{t('pvpColorWhite')}</option>
+                    <option value="b">{t('pvpColorBlack')}</option>
                   </select>
                 </label>
 
                 {(!user || !user.emailVerified) && (
                   <p className="rounded-lg border border-[var(--border)] bg-[var(--bg-inset)] px-3 py-2 text-xs text-[var(--ink-muted)]">
-                    Anda dapat melihat &amp; menonton meja secara langsung. Untuk membuat meja atau bermain,{' '}
+                    {t('pvpGuestHintPrefix')}
                     <button
                       type="button"
                       onClick={onOpenAccount}
                       className="font-semibold text-[var(--accent)] underline-offset-4 hover:underline"
                     >
-                      masuk dengan akun terverifikasi
+                      {t('pvpGuestHintLink')}
                     </button>
-                    .
+                    {t('pvpGuestHintSuffix')}
                   </p>
                 )}
 
                 <button
                   type="submit"
-                  disabled={connState !== 'connected' || busyAction || !user || !user.emailVerified}
+                  disabled={busyAction || connState !== 'connected'}
                   className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-[var(--accent)] px-4 text-sm font-semibold text-[var(--accent-fg)] transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-50"
                 >
                   <Plus className="h-4 w-4" aria-hidden="true" />
-                  {busyAction ? 'Membuat Meja...' : 'Buat Meja PvP'}
+                  {busyAction ? t('pvpCreatingBtn') : t('pvpCreateBtn')}
                 </button>
 
                 <div className="border-t border-[var(--border)] pt-4">
                   <label htmlFor="join-room-code" className="text-xs font-semibold text-[var(--ink-muted)]">
-                    Punya Kode Meja?
+                    {t('pvpHaveCode')}
                   </label>
                   <div className="mt-1.5 flex gap-2">
                     <input
@@ -1016,7 +1018,7 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
                       maxLength={8}
                       value={joinCode}
                       onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
-                      placeholder="Contoh: K7M4P2"
+                      placeholder={t('pvpCodePlaceholder')}
                       className="min-h-[42px] min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-[var(--bg-page)] px-3 font-mono text-sm uppercase tracking-wider text-[var(--ink-main)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
                     />
                     <button
@@ -1025,7 +1027,7 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
                       onClick={() => handleJoinRoom(joinCode)}
                       className="inline-flex min-h-[42px] shrink-0 items-center rounded-lg border border-[var(--border-strong)] bg-[var(--bg-inset)] px-4 text-sm font-semibold text-[var(--ink-main)] hover:bg-[var(--bg-page)] disabled:opacity-50"
                     >
-                      Gabung
+                      {t('pvpJoinBtn')}
                     </button>
                   </div>
                 </div>
@@ -1035,11 +1037,11 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
               <div className="space-y-4 rounded-xl border border-[var(--border)] bg-[var(--bg-surface)] p-5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h2 className="font-display text-lg font-semibold text-[var(--ink-main)]">
-                    Daftar Meja Aktif
+                    {t('pvpActiveRoomsTitle')}
                   </h2>
                   <span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--ink-muted)]">
                     <Users className="h-3.5 w-3.5" aria-hidden="true" />
-                    {filteredRooms.length} / {rooms.length} meja
+                    {t('pvpRoomsCount', { filtered: filteredRooms.length, total: rooms.length })}
                   </span>
                 </div>
 
@@ -1054,31 +1056,31 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
                       type="text"
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="Cari nama meja, kode, atau pemain..."
-                      aria-label="Cari meja PvP"
+                      placeholder={t('pvpSearchPlaceholder')}
+                      aria-label={t('pvpSearchAria')}
                       className="min-h-[38px] w-full rounded-lg border border-[var(--border)] bg-[var(--bg-page)] pl-8 pr-3 text-xs text-[var(--ink-main)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
                     />
                   </div>
                   <select
                     value={ratedFilter}
-                    aria-label="Filter jenis meja"
+                    aria-label={t('pvpFilterTypeAria')}
                     onChange={(e) => setRatedFilter(e.target.value as RatedFilter)}
                     className="min-h-[38px] rounded-lg border border-[var(--border)] bg-[var(--bg-page)] px-2.5 text-xs font-medium text-[var(--ink-main)]"
                   >
-                    <option value="all">Semua Jenis</option>
-                    <option value="rated">Berperingkat</option>
-                    <option value="casual">Santai</option>
+                    <option value="all">{t('pvpAllTypes')}</option>
+                    <option value="rated">{t('pvpRated')}</option>
+                    <option value="casual">{t('pvpCasual')}</option>
                   </select>
                   <select
                     value={timeFilter}
-                    aria-label="Filter kontrol waktu"
+                    aria-label={t('pvpFilterTimeAria')}
                     onChange={(e) => setTimeFilter(e.target.value as TimeFilter)}
                     className="min-h-[38px] rounded-lg border border-[var(--border)] bg-[var(--bg-page)] px-2.5 text-xs font-medium text-[var(--ink-main)]"
                   >
-                    <option value="all">Semua Waktu</option>
+                    <option value="all">{t('pvpAllTimes')}</option>
                     {(Object.keys(TIME_CONTROL_LABELS) as TimeControl[]).map((tc) => (
                       <option key={tc} value={tc}>
-                        {TIME_CONTROL_LABELS[tc]}
+                        {timeControlLabel(tc)}
                       </option>
                     ))}
                   </select>
@@ -1087,14 +1089,10 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
                 {filteredRooms.length === 0 ? (
                   <div className="rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--bg-page)] px-4 py-12 text-center">
                     <p className="text-sm font-medium text-[var(--ink-main)]">
-                      {rooms.length === 0
-                        ? 'Belum ada meja PvP aktif saat ini.'
-                        : 'Tidak ada meja yang cocok dengan filter.'}
+                      {rooms.length === 0 ? t('pvpEmptyRooms') : t('pvpNoMatchRooms')}
                     </p>
                     <p className="mt-1 text-xs text-[var(--ink-muted)]">
-                      {rooms.length === 0
-                        ? 'Buat meja baru di sebelah kiri lalu bagikan kodenya ke lawan Anda.'
-                        : 'Ubah kata kunci pencarian atau pilih filter lain.'}
+                      {rooms.length === 0 ? t('pvpEmptyRoomsHint') : t('pvpNoMatchRoomsHint')}
                     </p>
                   </div>
                 ) : (
@@ -1103,10 +1101,10 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
                       const hasOpenSeat = !r.players.w || !r.players.b;
                       const statusLabel =
                         r.status === 'waiting'
-                          ? 'Menunggu'
+                          ? t('pvpStatusWaiting')
                           : r.status === 'playing'
-                            ? 'Bermain'
-                            : 'Selesai';
+                            ? t('pvpStatusPlaying')
+                            : t('pvpStatusFinished');
                       return (
                         <div
                           key={r.id}
@@ -1124,11 +1122,11 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
                                 }`}
                               >
                                 {r.rated && <ShieldCheck className="h-3 w-3" aria-hidden="true" />}
-                                {r.rated ? 'Berperingkat' : 'Santai'}
+                                {r.rated ? t('pvpRated') : t('pvpCasual')}
                               </span>
                               <span className="inline-flex items-center gap-1 text-[11px] text-[var(--ink-muted)]">
                                 <Clock className="h-3 w-3" aria-hidden="true" />
-                                {TIME_CONTROL_LABELS[r.timeControl]}
+                                {timeControlLabel(r.timeControl)}
                               </span>
                               <span
                                 className={`text-[11px] font-semibold ${
@@ -1144,18 +1142,20 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
                             </div>
                             <div className="flex flex-wrap gap-x-4 gap-y-0.5 text-xs text-[var(--ink-muted)]">
                               <span>
-                                Putih:{' '}
+                                {t('whiteSide')}:{' '}
                                 {r.players.w
                                   ? `${r.players.w.name} (${r.players.w.elo} · ${r.players.w.rankTier})`
-                                  : '(Kosong)'}
+                                  : t('pvpSeatEmpty')}
                               </span>
                               <span>
-                                Hitam:{' '}
+                                {t('blackSide')}:{' '}
                                 {r.players.b
                                   ? `${r.players.b.name} (${r.players.b.elo} · ${r.players.b.rankTier})`
-                                  : '(Kosong)'}
+                                  : t('pvpSeatEmpty')}
                               </span>
-                              {r.spectatorCount > 0 && <span>{r.spectatorCount} penonton</span>}
+                              {r.spectatorCount > 0 && (
+                                <span>{t('pvpSpectators', { n: r.spectatorCount })}</span>
+                              )}
                             </div>
                           </div>
 
@@ -1168,7 +1168,7 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
                                 : 'border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:bg-[var(--bg-inset)]'
                             }`}
                           >
-                            {hasOpenSeat ? 'Gabung' : 'Tonton'}
+                            {hasOpenSeat ? t('pvpJoinBtn') : t('pvpWatchBtn')}
                           </button>
                         </div>
                       );
@@ -1184,10 +1184,10 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h2 className="font-display text-lg font-semibold text-[var(--ink-main)]">
-                    Papan Peringkat ELO
+                    {t('pvpLbTitle')}
                   </h2>
                   <p className="text-xs text-[var(--ink-muted)]">
-                    50 pemain teratas berdasarkan rating ELO dari pertandingan PvP berperingkat.
+                    {t('pvpLbDesc')}
                   </p>
                 </div>
                 <button
@@ -1197,7 +1197,7 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
                   className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg-page)] px-3 text-xs font-semibold text-[var(--ink-main)] hover:bg-[var(--bg-inset)] disabled:opacity-50"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${leaderboardLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
-                  Segarkan
+                  {t('pvpRefresh')}
                 </button>
               </div>
 
@@ -1209,15 +1209,15 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
 
               {leaderboardLoading ? (
                 <div className="py-12 text-center text-sm text-[var(--ink-muted)]">
-                  Memuat papan peringkat...
+                  {t('pvpLbLoading')}
                 </div>
               ) : leaderboard.length === 0 ? (
                 <div className="rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--bg-page)] px-4 py-12 text-center">
                   <p className="text-sm font-medium text-[var(--ink-main)]">
-                    Belum ada pemain terdaftar di papan peringkat.
+                    {t('pvpLbEmpty')}
                   </p>
                   <p className="mt-1 text-xs text-[var(--ink-muted)]">
-                    Masuk dengan Google dan selesaikan pertandingan berperingkat pertama Anda.
+                    {t('pvpLbEmptyHint')}
                   </p>
                 </div>
               ) : (
@@ -1225,12 +1225,12 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
                   <table className="w-full min-w-[540px] border-collapse text-left text-xs">
                     <thead>
                       <tr className="border-b border-[var(--border)] bg-[var(--bg-inset)] text-[11px] font-semibold text-[var(--ink-muted)]">
-                        <th className="px-3 py-2.5 w-14">Rank</th>
-                        <th className="px-3 py-2.5">Pemain</th>
-                        <th className="px-3 py-2.5">Tingkat</th>
+                        <th className="px-3 py-2.5 w-14">{t('pvpLbColRank')}</th>
+                        <th className="px-3 py-2.5">{t('pvpLbColPlayer')}</th>
+                        <th className="px-3 py-2.5">{t('pvpLbColTier')}</th>
                         <th className="px-3 py-2.5 text-right">ELO</th>
-                        <th className="px-3 py-2.5 text-right">M / K / S</th>
-                        <th className="px-3 py-2.5 text-right">Rasio Menang</th>
+                        <th className="px-3 py-2.5 text-right">{t('pvpLbColRecord')}</th>
+                        <th className="px-3 py-2.5 text-right">{t('pvpLbColWinRate')}</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[var(--border)] bg-[var(--bg-page)]">
@@ -1260,7 +1260,7 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
                                 )}
                                 <span className="truncate font-semibold text-[var(--ink-main)]">
                                   {row.displayName}
-                                  {isMe ? ' (Anda)' : ''}
+                                  {isMe ? t('pvpYouTag') : ''}
                                 </span>
                               </div>
                             </td>
@@ -1289,7 +1289,7 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
               {!user || !profile ? (
                 <div className="rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--bg-page)] px-4 py-12 text-center">
                   <p className="text-sm font-medium text-[var(--ink-main)]">
-                    Masuk untuk melihat statistik ELO dan riwayat pertandingan Anda.
+                    {t('pvpHistGuest')}
                   </p>
                   <button
                     type="button"
@@ -1297,7 +1297,7 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
                     className="mt-4 inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-[var(--accent)] px-4 text-sm font-semibold text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]"
                   >
                     <Award className="h-4 w-4" aria-hidden="true" />
-                    Masuk / Daftar Akun
+                    {t('pvpHistLoginBtn')}
                   </button>
                 </div>
               ) : (
@@ -1305,10 +1305,10 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
                       <h2 className="font-display text-lg font-semibold text-[var(--ink-main)]">
-                        Statistik &amp; Riwayat ({profile.displayName})
+                        {t('pvpHistTitle', { name: profile.displayName })}
                       </h2>
                       <p className="text-xs text-[var(--ink-muted)]">
-                        Tingkat saat ini: <strong>{profile.rankTier}</strong> · Puncak ELO:{' '}
+                        {t('pvpHistCurrentTier')} <strong>{profile.rankTier}</strong> · {t('pvpHistPeakElo')}{' '}
                         <strong>{profile.peakElo}</strong>
                       </p>
                     </div>
@@ -1318,7 +1318,7 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
                         onClick={onOpenAccount}
                         className="inline-flex min-h-[36px] items-center rounded-lg border border-[var(--border)] bg-[var(--bg-page)] px-3 text-xs font-semibold text-[var(--ink-main)] hover:bg-[var(--bg-inset)]"
                       >
-                        Kelola Akun
+                        {t('pvpHistManageAcc')}
                       </button>
                       <button
                         type="button"
@@ -1327,38 +1327,38 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
                         className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg-page)] px-3 text-xs font-semibold text-[var(--ink-main)] hover:bg-[var(--bg-inset)] disabled:opacity-50"
                       >
                         <RefreshCw className={`h-3.5 w-3.5 ${historyLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
-                        Muat Ulang
+                        {t('pvpRefresh')}
                       </button>
                     </div>
                   </div>
 
                   <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
                     <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-page)] p-3">
-                      <div className="text-[11px] font-semibold text-[var(--ink-muted)]">ELO Saat Ini</div>
+                      <div className="text-[11px] font-semibold text-[var(--ink-muted)]">{t('pvpHistCurrentElo')}</div>
                       <div className="mt-0.5 font-mono text-xl font-bold text-[var(--accent)]">
                         {profile.elo}
                       </div>
                     </div>
                     <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-page)] p-3">
-                      <div className="text-[11px] font-semibold text-[var(--ink-muted)]">Total Main</div>
+                      <div className="text-[11px] font-semibold text-[var(--ink-muted)]">{t('pvpHistTotalGames')}</div>
                       <div className="mt-0.5 font-mono text-xl font-bold text-[var(--ink-main)]">
                         {profile.gamesPlayed}
                       </div>
                     </div>
                     <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-page)] p-3">
-                      <div className="text-[11px] font-semibold text-[var(--ink-muted)]">Menang</div>
+                      <div className="text-[11px] font-semibold text-[var(--ink-muted)]">{t('accStatWins')}</div>
                       <div className="mt-0.5 font-mono text-xl font-bold text-[var(--ok)]">
                         {profile.wins}
                       </div>
                     </div>
                     <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-page)] p-3">
-                      <div className="text-[11px] font-semibold text-[var(--ink-muted)]">Kalah / Seri</div>
+                      <div className="text-[11px] font-semibold text-[var(--ink-muted)]">{t('pvpHistLossDraw')}</div>
                       <div className="mt-0.5 font-mono text-xl font-bold text-[var(--ink-main)]">
                         {profile.losses} / {profile.draws}
                       </div>
                     </div>
                     <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-page)] p-3 col-span-2 sm:col-span-1">
-                      <div className="text-[11px] font-semibold text-[var(--ink-muted)]">Rasio Menang</div>
+                      <div className="text-[11px] font-semibold text-[var(--ink-muted)]">{t('accStatWinRate')}</div>
                       <div className="mt-0.5 font-mono text-xl font-bold text-[var(--ink-main)]">
                         {formatWinRate(profile.wins, profile.gamesPlayed)}
                       </div>
@@ -1373,15 +1373,15 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
 
                   {historyLoading ? (
                     <div className="py-8 text-center text-sm text-[var(--ink-muted)]">
-                      Memuat riwayat pertandingan...
+                      {t('pvpHistLoading')}
                     </div>
                   ) : matchHistory.length === 0 ? (
                     <div className="rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--bg-page)] px-4 py-10 text-center">
                       <p className="text-sm font-medium text-[var(--ink-main)]">
-                        Belum ada riwayat pertandingan PvP yang tersimpan.
+                        {t('pvpHistEmpty')}
                       </p>
                       <p className="mt-1 text-xs text-[var(--ink-muted)]">
-                        Selesaikan satu pertandingan di tab Meja PvP untuk mulai mencatat skor.
+                        {t('pvpHistEmptyHint')}
                       </p>
                     </div>
                   ) : (
@@ -1402,20 +1402,20 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
                                       : 'text-[var(--ink-muted)]'
                                 }`}
                               >
-                                {m.result === 'win' ? 'Menang' : m.result === 'loss' ? 'Kalah' : 'Seri'}
+                                {m.result === 'win' ? t('accResWin') : m.result === 'loss' ? t('accResLoss') : t('accResDraw')}
                               </span>
                               <span className="font-semibold text-[var(--ink-main)]">
                                 vs {m.opponentName} ({m.opponentElo})
                               </span>
                               <span className="text-[var(--ink-muted)]">
-                                · {TIME_CONTROL_LABELS[m.timeControl]}
+                                · {timeControlLabel(m.timeControl)}
                               </span>
                               <span className="text-[var(--ink-muted)]">
-                                · {m.rated ? 'Berperingkat' : 'Santai'}
+                                · {m.rated ? t('pvpRated') : t('pvpCasual')}
                               </span>
                             </div>
                             <div className="text-[11px] text-[var(--ink-muted)]">
-                              {m.resultText} · Meja {m.roomId} · {m.movesCount} langkah
+                              {t('pvpHistRoomMeta', { text: m.resultText, roomId: m.roomId, moves: m.movesCount })}
                             </div>
                           </div>
                           <div className="font-mono text-sm font-bold">
@@ -1432,7 +1432,7 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
                                 {formatEloDelta(m.eloDelta)} ({m.eloAfter})
                               </span>
                             ) : (
-                              <span className="text-[var(--ink-muted)]">Santai</span>
+                              <span className="text-[var(--ink-muted)]">{t('pvpCasual')}</span>
                             )}
                           </div>
                         </div>
@@ -1463,20 +1463,20 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
                     }`}
                   >
                     {activeRoom.rated && <ShieldCheck className="h-3 w-3" aria-hidden="true" />}
-                    {activeRoom.rated ? 'Berperingkat (ELO)' : 'Santai'}
+                    {activeRoom.rated ? `${t('pvpRated')} (ELO)` : t('pvpCasual')}
                   </span>
                   <span className="inline-flex items-center gap-1 text-[11px] text-[var(--ink-muted)]">
                     <Clock className="h-3 w-3" aria-hidden="true" />
-                    {TIME_CONTROL_LABELS[activeRoom.timeControl]}
+                    {timeControlLabel(activeRoom.timeControl)}
                   </span>
                 </div>
                 <div className="text-xs text-[var(--ink-muted)]">
-                  Posisi Anda:{' '}
+                  {t('pvpYourSeat')}{' '}
                   <strong className="text-[var(--ink-main)]">
-                    {seat === 'w' ? 'Putih' : seat === 'b' ? 'Hitam' : 'Penonton'}
+                    {seat === 'w' ? t('whiteSide') : seat === 'b' ? t('blackSide') : t('pvpSpectator')}
                   </strong>
-                  {` · Partai #${activeRoom.gameNumber}`}
-                  {activeRoom.spectatorCount > 0 ? ` · ${activeRoom.spectatorCount} penonton` : ''}
+                  {` · ${t('pvpGameNumber', { n: activeRoom.gameNumber })}`}
+                  {activeRoom.spectatorCount > 0 ? ` · ${t('pvpSpectators', { n: activeRoom.spectatorCount })}` : ''}
                 </div>
               </div>
             </div>
@@ -1497,19 +1497,19 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
               </button>
               <button
                 type="button"
-                onClick={() => void copyText(activeRoom.id, 'Kode meja')}
+                onClick={() => void copyText(activeRoom.id, t('pvpCodeLabel'))}
                 className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg-inset)] px-3 text-xs font-semibold text-[var(--ink-main)] hover:bg-[var(--bg-page)]"
               >
                 <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                Salin Kode
+                {t('pvpCopyCode')}
               </button>
               <button
                 type="button"
-                onClick={() => void copyText(shareUrl, 'Link undangan')}
+                onClick={() => void copyText(shareUrl, t('pvpLinkLabel'))}
                 className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg-inset)] px-3 text-xs font-semibold text-[var(--ink-main)] hover:bg-[var(--bg-page)]"
               >
                 <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
-                Link Undangan
+                {t('pvpCopyLink')}
               </button>
               {activeRoom.status === 'playing' && (seat === 'w' || seat === 'b') && (
                 <button
@@ -1518,7 +1518,7 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
                   className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[var(--err)] bg-[var(--bg-surface)] px-3 text-xs font-semibold text-[var(--err)] hover:bg-[var(--err-soft)]"
                 >
                   <Flag className="h-3.5 w-3.5" aria-hidden="true" />
-                  Menyerah
+                  {t('pvpResignBtn')}
                 </button>
               )}
               {activeRoom.status === 'finished' && (seat === 'w' || seat === 'b') && (
@@ -1528,7 +1528,7 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
                   className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 text-xs font-semibold text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]"
                 >
                   <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                  Tanding Ulang
+                  {t('pvpRematchBtn')}
                 </button>
               )}
               <button
@@ -1537,7 +1537,7 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
                 className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-3 text-xs font-semibold text-[var(--ink-main)] hover:bg-[var(--bg-inset)]"
               >
                 <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
-                Keluar
+                {t('pvpLeaveBtn')}
               </button>
             </div>
           </div>
@@ -1555,7 +1555,7 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
                           : 'text-[var(--ink-muted)]'
                     }`}
                   >
-                    Perkiraan ELO Anda: {formatEloDelta(myDelta)}
+                    {t('pvpEstElo', { delta: formatEloDelta(myDelta) })}
                   </span>
                 )}
                 {matchSaveNote && (
@@ -1568,7 +1568,7 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
                   onClick={onOpenAccount}
                   className="font-semibold text-[var(--accent)] underline-offset-4 hover:underline"
                 >
-                  Masuk Sekarang
+                  {t('pvpSignInNow')}
                 </button>
               )}
             </div>
@@ -1576,7 +1576,7 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
 
           <div className="grid grid-cols-1 items-start gap-7 lg:grid-cols-[minmax(0,532px)_minmax(0,1fr)]">
             {/* Live PvP Chessboard */}
-            <section aria-label="Papan PvP Online">
+            <section aria-label={t('navPvpLong')}>
               <FlipBoardStage flipped={flipped} onFlippingChange={setIsBoardFlipping}>
                 {(displayFlipped, isFlipping) => (
                   <ChessBoard
@@ -1623,7 +1623,7 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
               <div className="grid grid-cols-2 gap-3 text-xs">
                 <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-3 py-2.5">
                   <div className="flex items-center justify-between font-semibold text-[var(--ink-muted)]">
-                    <span>Putih</span>
+                    <span>{t('whiteSide')}</span>
                     {activeRoom.players.w && (
                       <span className="font-mono text-[var(--accent)]">
                         {activeRoom.players.w.elo}
@@ -1632,17 +1632,17 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
                     )}
                   </div>
                   <div className="mt-0.5 truncate font-semibold text-[var(--ink-main)]">
-                    {activeRoom.players.w ? activeRoom.players.w.name : 'Menunggu...'}
+                    {activeRoom.players.w ? activeRoom.players.w.name : t('pvpWaitingDot')}
                   </div>
                   <div className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
                     {activeRoom.players.w
-                      ? `${activeRoom.players.w.rankTier} · ${activeRoom.players.w.connected ? 'Online' : 'Terputus'}`
-                      : 'Kursi kosong'}
+                      ? `${activeRoom.players.w.rankTier} · ${activeRoom.players.w.connected ? t('pvpOnline') : t('pvpOffline')}`
+                      : t('pvpEmptySeatLabel')}
                   </div>
                 </div>
                 <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-3 py-2.5">
                   <div className="flex items-center justify-between font-semibold text-[var(--ink-muted)]">
-                    <span>Hitam</span>
+                    <span>{t('blackSide')}</span>
                     {activeRoom.players.b && (
                       <span className="font-mono text-[var(--accent)]">
                         {activeRoom.players.b.elo}
@@ -1651,25 +1651,25 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
                     )}
                   </div>
                   <div className="mt-0.5 truncate font-semibold text-[var(--ink-main)]">
-                    {activeRoom.players.b ? activeRoom.players.b.name : 'Menunggu...'}
+                    {activeRoom.players.b ? activeRoom.players.b.name : t('pvpWaitingDot')}
                   </div>
                   <div className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
                     {activeRoom.players.b
-                      ? `${activeRoom.players.b.rankTier} · ${activeRoom.players.b.connected ? 'Online' : 'Terputus'}`
-                      : 'Kursi kosong'}
+                      ? `${activeRoom.players.b.rankTier} · ${activeRoom.players.b.connected ? t('pvpOnline') : t('pvpOffline')}`
+                      : t('pvpEmptySeatLabel')}
                   </div>
                 </div>
               </div>
 
               <div
                 role="tablist"
-                aria-label="Panel meja PvP"
+                aria-label={t('pvpRoomPanelAria')}
                 className="grid grid-cols-2 gap-1 rounded-lg border border-[var(--border)] bg-[var(--bg-inset)] p-1"
               >
                 {(
                   [
-                    ['chat', 'Obrolan Meja'],
-                    ['scoresheet', 'Buku Skor'],
+                    ['chat', t('pvpRoomTabChat')],
+                    ['scoresheet', t('pvpRoomTabScoresheet')],
                   ] as const
                 ).map(([id, label]) => (
                   <button
@@ -1699,7 +1699,7 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
                     >
                       {roomChat.length === 0 ? (
                         <p className="my-auto text-center text-xs text-[var(--ink-muted)]">
-                          Sapa lawan Anda di obrolan meja ini.
+                          {t('pvpChatEmpty')}
                         </p>
                       ) : (
                         roomChat.map((entry) => (
@@ -1713,7 +1713,7 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
                           >
                             <div className="text-[11px] font-bold text-[var(--ink-muted)]">
                               {entry.senderName} (
-                              {entry.seat === 'w' ? 'Putih' : entry.seat === 'b' ? 'Hitam' : 'Penonton'})
+                              {entry.seat === 'w' ? t('whiteSide') : entry.seat === 'b' ? t('blackSide') : t('pvpSpectator')})
                             </div>
                             <div className="mt-0.5 break-words">{entry.text}</div>
                           </div>
@@ -1727,17 +1727,17 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
                         maxLength={300}
                         value={chatInput}
                         onChange={(e) => setChatInput(e.target.value)}
-                        placeholder="Tulis pesan ke lawan..."
-                        aria-label="Pesan obrolan meja"
+                        placeholder={t('pvpChatPlaceholder')}
+                        aria-label={t('pvpChatAria')}
                         className="min-h-[44px] min-w-0 flex-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-page)] px-3 text-sm text-[var(--ink-main)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
                       />
                       <button
                         type="submit"
-                        disabled={connState !== 'connected' || !user || !user.emailVerified}
+                        disabled={connState !== 'connected'}
                         className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-lg bg-[var(--accent)] px-4 text-sm font-semibold text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
                       >
                         <Send className="h-3.5 w-3.5" aria-hidden="true" />
-                        Kirim
+                        {t('pvpSendBtn')}
                       </button>
                     </form>
                   </div>
@@ -1746,8 +1746,8 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
                     history={activeRoom.history}
                     pgn={activeRoom.pgn}
                     fen={activeRoom.fen}
-                    onCopyPgn={() => void copyText(activeRoom.pgn, 'Notasi PGN')}
-                    onCopyFen={() => void copyText(activeRoom.fen, 'Posisi FEN')}
+                    onCopyPgn={() => void copyText(activeRoom.pgn, 'PGN')}
+                    onCopyFen={() => void copyText(activeRoom.fen, 'FEN')}
                   />
                 )}
               </div>
