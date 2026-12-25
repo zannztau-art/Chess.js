@@ -6,8 +6,12 @@ import {
   expectedScore,
   formatEloDelta,
   formatWinRate,
+  getEloWinLossMultipliers,
+  getProjectedEloGainLoss,
+  getRankProgress,
   getRankTier,
   INITIAL_ELO,
+  MAX_ELO_DELTA,
 } from './elo';
 
 test('expectedScore is symmetric and 0.5 for equal ratings', () => {
@@ -50,6 +54,61 @@ test('calculateEloChange computes expected gains, losses, and draws', () => {
   assert.equal(draw.blackDelta, 0);
 });
 
+test('higher ELO gives smaller gains and larger losses within Firestore bounds', () => {
+  const lowMult = getEloWinLossMultipliers(900);
+  const midMult = getEloWinLossMultipliers(1200);
+  const highMult = getEloWinLossMultipliers(1800);
+  const masterMult = getEloWinLossMultipliers(2300);
+
+  assert.ok(lowMult.winScale > midMult.winScale);
+  assert.ok(midMult.winScale > highMult.winScale);
+  assert.ok(highMult.winScale > masterMult.winScale);
+
+  assert.ok(lowMult.lossScale < midMult.lossScale);
+  assert.ok(midMult.lossScale < highMult.lossScale);
+  assert.ok(highMult.lossScale < masterMult.lossScale);
+
+  const p1200 = getProjectedEloGainLoss(1200, 1200, 0);
+  const p1800 = getProjectedEloGainLoss(1800, 1800, 0);
+  const p2200 = getProjectedEloGainLoss(2200, 2200, 0);
+
+  assert.ok(p1200.winDelta > p1800.winDelta);
+  assert.ok(p1800.winDelta > p2200.winDelta);
+  assert.ok(Math.abs(p1200.lossDelta) < Math.abs(p1800.lossDelta));
+  assert.ok(Math.abs(p1800.lossDelta) < Math.abs(p2200.lossDelta));
+
+  // Strictly inside Firestore rules [-40, 40]
+  assert.ok(p2200.winDelta <= MAX_ELO_DELTA && p2200.lossDelta >= -MAX_ELO_DELTA);
+  const extreme = calculateEloChange({
+    whiteElo: 2500,
+    blackElo: 1200,
+    outcome: 'b',
+    whiteGames: 0,
+    blackGames: 0,
+  });
+  assert.ok(extreme.whiteDelta >= -MAX_ELO_DELTA && extreme.blackDelta <= MAX_ELO_DELTA);
+});
+
+test('getRankProgress reports tier thresholds and completion accurately', () => {
+  const beginner = getRankProgress(500);
+  assert.equal(beginner.tier, 'Pemula');
+  assert.equal(beginner.nextTier, 'Amatir');
+  assert.equal(beginner.percent, 50);
+  assert.equal(beginner.toNext, 400);
+
+  const mid = getRankProgress(1350);
+  assert.equal(mid.tier, 'Menengah');
+  assert.equal(mid.nextTier, 'Mahir');
+  assert.equal(mid.percent, 50);
+  assert.equal(mid.toNext, 150);
+
+  const master = getRankProgress(2400);
+  assert.equal(master.tier, 'Master Klub');
+  assert.equal(master.nextTier, null);
+  assert.equal(master.percent, 100);
+  assert.equal(master.toNext, 0);
+});
+
 test('clampElo, rank tiers, and formatters handle edge cases', () => {
   assert.equal(clampElo(NaN), INITIAL_ELO);
   assert.equal(clampElo(50), 100);
@@ -63,3 +122,4 @@ test('clampElo, rank tiers, and formatters handle edge cases', () => {
   assert.equal(formatWinRate(3, 6), '50%');
   assert.equal(formatWinRate(0, 0), '0%');
 });
+

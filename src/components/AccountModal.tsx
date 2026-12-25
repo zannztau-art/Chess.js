@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Award, Check, LogOut, Mail, RefreshCw, ShieldAlert, X } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useLanguage } from '../contexts/LanguageContext';
-import { formatEloDelta, formatWinRate } from '../lib/elo';
+import { formatEloDelta, formatWinRate, getProjectedEloGainLoss } from '../lib/elo';
 import { FIREBASE_PROJECT_ID } from '../lib/firebase';
 import {
   ACCENT_THEMES,
@@ -17,6 +17,11 @@ import {
   type PlaystyleTag,
 } from '../lib/profileService';
 import type { TranslationDict } from '../lib/i18n';
+import {
+  AchievementBadgesGrid,
+  RankProgressBar,
+  TierTag,
+} from './ProfileBadgeSet';
 
 interface AccountModalProps {
   open: boolean;
@@ -311,8 +316,24 @@ export function AccountModal({ open, onClose }: AccountModalProps) {
                       <Award className="h-3.5 w-3.5" aria-hidden="true" />
                       {profile.elo} ELO
                     </span>
-                    <span className="text-[var(--ink-muted)]">· {profile.rankTier}</span>
+                    <TierTag tier={profile.rankTier} compact />
                   </div>
+                  <div className="pt-1">
+                    <RankProgressBar elo={profile.elo} showDetails />
+                  </div>
+                  {(() => {
+                    const stakes = getProjectedEloGainLoss(profile.elo, profile.elo, profile.gamesPlayed);
+                    return (
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px] text-[var(--ink-muted)]">
+                        <span>{t('eloStakesLabel')}</span>
+                        <span className="font-mono font-bold tabular-nums">
+                          <span className="text-[var(--ok)]">{formatEloDelta(stakes.winDelta)}</span>
+                          <span className="mx-1 text-[var(--ink-muted)]">/</span>
+                          <span className="text-[var(--err)]">{formatEloDelta(stakes.lossDelta)}</span>
+                        </span>
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
 
@@ -406,6 +427,9 @@ export function AccountModal({ open, onClose }: AccountModalProps) {
                   <div className="text-[10px] text-[var(--ink-muted)]">{t('accStatBestStreak')}</div>
                 </div>
               </div>
+
+              {/* Achievement badges */}
+              <AchievementBadgesGrid stats={profile} />
 
               {/* Profile customization form */}
               <form

@@ -13,8 +13,14 @@ import {
 import type { GameMode } from '../lib/chessLogic';
 import { useAuth } from '../contexts/AuthContext';
 import { useLanguage } from '../contexts/LanguageContext';
-import { getAvatarGlyph } from '../lib/profileService';
 import { subscribeLobbyCounts, type RoomSummaryCounts } from '../lib/pvpFirestore';
+import { getUnlockedBadges } from '../lib/badges';
+import {
+  AchievementBadgeChip,
+  PlayerProfileAvatar,
+  RankProgressBar,
+  TierTag,
+} from './ProfileBadgeSet';
 
 export type PvPStartTab = 'rooms' | 'leaderboard' | 'history';
 
@@ -87,30 +93,46 @@ export function LobbyHubView({
             <button
               type="button"
               onClick={onOpenAccount}
-              className="flex items-center gap-3 rounded-xl border border-[var(--border)] bg-[var(--bg-surface)] px-4 py-2.5 text-left transition-colors hover:border-[var(--border-strong)]"
+              className="flex min-w-[260px] max-w-full flex-col gap-2.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 py-3 text-left transition-colors hover:border-[var(--accent)]"
             >
-              {getAvatarGlyph(profile.avatarId) ? (
-                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-base font-bold text-[var(--accent-fg)]">
-                  {getAvatarGlyph(profile.avatarId)}
-                </span>
-              ) : profile.photoURL ? (
-                <img
-                  src={profile.photoURL}
-                  alt={profile.displayName}
-                  referrerPolicy="no-referrer"
-                  className="h-9 w-9 shrink-0 rounded-full border border-[var(--border)] object-cover"
+              <div className="flex items-center gap-3">
+                <PlayerProfileAvatar
+                  displayName={profile.displayName}
+                  photoURL={profile.photoURL}
+                  avatarId={profile.avatarId}
+                  sizeClass="h-11 w-11 text-lg"
                 />
-              ) : (
-                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-sm font-bold text-[var(--accent-fg)]">
-                  {profile.displayName.slice(0, 1).toUpperCase()}
-                </span>
-              )}
-              <div>
-                <div className="text-xs font-semibold text-[var(--ink-muted)]">{profile.rankTier}</div>
-                <div className="font-mono text-base font-bold text-[var(--ink-main)] tabular-nums">
-                  {profile.elo} <span className="font-sans text-xs font-medium text-[var(--accent)]">ELO</span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="truncate text-sm font-bold text-[var(--ink-main)]">
+                      {profile.displayName}
+                    </span>
+                    <TierTag tier={profile.rankTier} compact />
+                  </div>
+                  <div className="mt-0.5 flex items-baseline gap-2 font-mono text-base font-bold text-[var(--ink-main)] tabular-nums">
+                    <span>
+                      {profile.elo} <span className="font-sans text-[11px] font-semibold text-[var(--accent)]">ELO</span>
+                    </span>
+                    {profile.currentStreak >= 2 && (
+                      <span className="font-sans text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                        {t('profileStreakTag', { n: profile.currentStreak })}
+                      </span>
+                    )}
+                  </div>
                 </div>
               </div>
+              <RankProgressBar elo={profile.elo} showDetails />
+              {(() => {
+                const earned = getUnlockedBadges(profile).slice(0, 2);
+                if (earned.length === 0) return null;
+                return (
+                  <div className="flex flex-wrap gap-1.5">
+                    {earned.map((b) => (
+                      <AchievementBadgeChip key={b.id} badge={b} compact />
+                    ))}
+                  </div>
+                );
+              })()}
             </button>
           ) : (
             <button

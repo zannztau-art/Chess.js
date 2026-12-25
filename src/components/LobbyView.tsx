@@ -16,7 +16,6 @@ import {
   Send,
   ShieldCheck,
   Trophy,
-  UserCheck,
   Users,
   Wifi,
   WifiOff,
@@ -63,6 +62,14 @@ import { useLanguage } from '../contexts/LanguageContext';
 import { ChessBoard, type ActiveAnimation } from './ChessBoard';
 import { FlipBoardStage } from './FlipBoardStage';
 import { ScoresheetPanel } from './ScoresheetPanel';
+import { MatchOutcomeOverlay, type MatchOutcomeKind } from './MatchOutcomeOverlay';
+import {
+  AchievementBadgesGrid,
+  FeaturedBadgeInline,
+  PlayerProfileAvatar,
+  PlayerProfileStrip,
+  TierTag,
+} from './ProfileBadgeSet';
 import { PromotionModal } from './PromotionModal';
 
 interface LobbyViewProps {
@@ -186,6 +193,21 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
       if (mountedRef.current) setNoticeText((cur) => (cur === msg ? '' : cur));
     }, 2800);
   }, []);
+
+  const [outcomeOpen, setOutcomeOpen] = useState(false);
+  const lastOutcomeKeyRef = useRef('');
+
+  useEffect(() => {
+    if (!activeRoom || activeRoom.status !== 'finished') {
+      setOutcomeOpen(false);
+      return;
+    }
+    const key = `${activeRoom.id}:${activeRoom.gameNumber}`;
+    if (lastOutcomeKeyRef.current !== key) {
+      lastOutcomeKeyRef.current = key;
+      setOutcomeOpen(true);
+    }
+  }, [activeRoom?.id, activeRoom?.gameNumber, activeRoom?.status]);
 
   const loadLeaderboard = useCallback(async () => {
     setLeaderboardLoading(true);
@@ -790,6 +812,30 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
         : activeRoom.eloSummary.blackDelta
       : null;
 
+  const myEloBefore =
+    activeRoom?.eloSummary && (seat === 'w' || seat === 'b')
+      ? seat === 'w'
+        ? activeRoom.eloSummary.whiteBefore
+        : activeRoom.eloSummary.blackBefore
+      : null;
+
+  const myEloAfter =
+    activeRoom?.eloSummary && (seat === 'w' || seat === 'b')
+      ? seat === 'w'
+        ? activeRoom.eloSummary.whiteAfter
+        : activeRoom.eloSummary.blackAfter
+      : null;
+
+  const pvpOutcomeKind: MatchOutcomeKind = useMemo(() => {
+    if (!activeRoom || activeRoom.status !== 'finished' || activeRoom.winner === 'd') {
+      return 'draw';
+    }
+    if (seat === 'w' || seat === 'b') {
+      return activeRoom.winner === seat ? 'win' : 'loss';
+    }
+    return activeRoom.winner === 'w' ? 'white_win' : 'black_win';
+  }, [activeRoom, seat]);
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[var(--border)] pb-5">
@@ -850,6 +896,10 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
 
       {!activeRoom ? (
         <div className="space-y-5">
+          {profile && (
+            <PlayerProfileStrip profile={profile} onOpenAccount={onOpenAccount} />
+          )}
+
           {/* Lobby main navigation tabs */}
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div
@@ -882,18 +932,7 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
               ))}
             </div>
 
-            {profile ? (
-              <button
-                type="button"
-                onClick={onOpenAccount}
-                className="inline-flex min-h-[40px] items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-3 text-xs font-semibold text-[var(--ink-main)] hover:bg-[var(--bg-inset)]"
-              >
-                <UserCheck className="h-3.5 w-3.5 text-[var(--ok)]" aria-hidden="true" />
-                <span className="max-w-[120px] truncate">{profile.displayName}</span>
-                <span className="font-mono text-[var(--accent)]">{profile.elo}</span>
-                <span className="hidden text-[var(--ink-muted)] sm:inline">{profile.rankTier}</span>
-              </button>
-            ) : (
+            {!profile && (
               <button
                 type="button"
                 onClick={onOpenAccount}
@@ -1246,26 +1285,25 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
                             </td>
                             <td className="px-3 py-2.5">
                               <div className="flex items-center gap-2">
-                                {row.photoURL ? (
-                                  <img
-                                    src={row.photoURL}
-                                    alt={row.displayName}
-                                    referrerPolicy="no-referrer"
-                                    className="h-6 w-6 shrink-0 rounded-full border border-[var(--border)] object-cover"
-                                  />
-                                ) : (
-                                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-[10px] font-bold text-[var(--accent-fg)]">
-                                    {row.displayName.slice(0, 1).toUpperCase()}
+                                <PlayerProfileAvatar
+                                  displayName={row.displayName}
+                                  photoURL={row.photoURL}
+                                  avatarId={row.avatarId}
+                                  sizeClass="h-7 w-7 text-xs"
+                                />
+                                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                                  <span className="truncate font-semibold text-[var(--ink-main)]">
+                                    {row.displayName}
+                                    {isMe ? t('pvpYouTag') : ''}
                                   </span>
-                                )}
-                                <span className="truncate font-semibold text-[var(--ink-main)]">
-                                  {row.displayName}
-                                  {isMe ? t('pvpYouTag') : ''}
-                                </span>
+                                  <FeaturedBadgeInline stats={row} />
+                                </div>
                               </div>
                             </td>
-                            <td className="px-3 py-2.5 text-[var(--ink-muted)]">{row.rankTier}</td>
-                            <td className="px-3 py-2.5 text-right font-mono font-bold text-[var(--accent)]">
+                            <td className="px-3 py-2.5">
+                              <TierTag tier={row.rankTier} compact />
+                            </td>
+                            <td className="px-3 py-2.5 text-right font-mono font-bold text-[var(--accent)] tabular-nums">
                               {row.elo}
                             </td>
                             <td className="px-3 py-2.5 text-right font-mono text-[var(--ink-muted)]">
@@ -1364,6 +1402,8 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
                       </div>
                     </div>
                   </div>
+
+                  <AchievementBadgesGrid stats={profile} />
 
                   {historyError && (
                     <div role="alert" className="rounded-lg border border-[var(--err)] bg-[var(--err-soft)] px-3.5 py-2.5 text-xs font-medium text-[var(--err)]">
@@ -1542,17 +1582,17 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
             </div>
           </div>
 
-          {activeRoom.status === 'finished' && (myDelta !== null || matchSaveNote) && (
+          {activeRoom.status === 'finished' && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--accent)] bg-[var(--bg-surface)] px-4 py-3 text-xs">
               <div className="flex flex-wrap items-center gap-2">
                 {myDelta !== null && activeRoom.rated && (
                   <span
-                    className={`font-mono text-sm font-bold ${
+                    className={`rounded-md border px-2 py-0.5 font-mono text-sm font-bold tabular-nums ${
                       myDelta > 0
-                        ? 'text-[var(--ok)]'
+                        ? 'elo-delta-rise border-[var(--ok)]/40 bg-[var(--ok-soft)] text-[var(--ok)]'
                         : myDelta < 0
-                          ? 'text-[var(--err)]'
-                          : 'text-[var(--ink-muted)]'
+                          ? 'elo-delta-drop border-[var(--err)]/40 bg-[var(--err-soft)] text-[var(--err)]'
+                          : 'border-[var(--border)] bg-[var(--bg-inset)] text-[var(--ink-muted)]'
                     }`}
                   >
                     {t('pvpEstElo', { delta: formatEloDelta(myDelta) })}
@@ -1562,15 +1602,24 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
                   <span className="text-[var(--ink-muted)]">{matchSaveNote}</span>
                 )}
               </div>
-              {!user && activeRoom.rated && (
+              <div className="flex flex-wrap items-center gap-3">
                 <button
                   type="button"
-                  onClick={onOpenAccount}
+                  onClick={() => setOutcomeOpen(true)}
                   className="font-semibold text-[var(--accent)] underline-offset-4 hover:underline"
                 >
-                  {t('pvpSignInNow')}
+                  {t('outcomeViewBtn')}
                 </button>
-              )}
+                {!user && activeRoom.rated && (
+                  <button
+                    type="button"
+                    onClick={onOpenAccount}
+                    className="font-semibold text-[var(--ink-main)] underline-offset-4 hover:underline"
+                  >
+                    {t('pvpSignInNow')}
+                  </button>
+                )}
+              </div>
             </div>
           )}
 
@@ -1622,41 +1671,91 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
 
               <div className="grid grid-cols-2 gap-3 text-xs">
                 <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-3 py-2.5">
-                  <div className="flex items-center justify-between font-semibold text-[var(--ink-muted)]">
+                  <div className="flex items-center justify-between gap-1 font-semibold text-[var(--ink-muted)]">
                     <span>{t('whiteSide')}</span>
                     {activeRoom.players.w && (
-                      <span className="font-mono text-[var(--accent)]">
+                      <span className="font-mono text-[var(--accent)] tabular-nums">
                         {activeRoom.players.w.elo}
-                        {activeRoom.eloSummary ? ` (${formatEloDelta(activeRoom.eloSummary.whiteDelta)})` : ''}
+                        {activeRoom.eloSummary && (
+                          <span
+                            className={`ml-1 ${
+                              activeRoom.eloSummary.whiteDelta > 0
+                                ? 'text-[var(--ok)]'
+                                : activeRoom.eloSummary.whiteDelta < 0
+                                  ? 'text-[var(--err)]'
+                                  : 'text-[var(--ink-muted)]'
+                            }`}
+                          >
+                            ({formatEloDelta(activeRoom.eloSummary.whiteDelta)})
+                          </span>
+                        )}
                       </span>
                     )}
                   </div>
-                  <div className="mt-0.5 truncate font-semibold text-[var(--ink-main)]">
-                    {activeRoom.players.w ? activeRoom.players.w.name : t('pvpWaitingDot')}
+                  <div className="mt-1 flex items-center gap-2">
+                    {activeRoom.players.w && (
+                      <PlayerProfileAvatar
+                        displayName={activeRoom.players.w.name}
+                        sizeClass="h-6 w-6 text-[11px]"
+                      />
+                    )}
+                    <div className="truncate font-semibold text-[var(--ink-main)]">
+                      {activeRoom.players.w ? activeRoom.players.w.name : t('pvpWaitingDot')}
+                    </div>
                   </div>
-                  <div className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
-                    {activeRoom.players.w
-                      ? `${activeRoom.players.w.rankTier} · ${activeRoom.players.w.connected ? t('pvpOnline') : t('pvpOffline')}`
-                      : t('pvpEmptySeatLabel')}
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--ink-muted)]">
+                    {activeRoom.players.w ? (
+                      <>
+                        <TierTag tier={activeRoom.players.w.rankTier} compact />
+                        <span>{activeRoom.players.w.connected ? t('pvpOnline') : t('pvpOffline')}</span>
+                      </>
+                    ) : (
+                      <span>{t('pvpEmptySeatLabel')}</span>
+                    )}
                   </div>
                 </div>
                 <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-3 py-2.5">
-                  <div className="flex items-center justify-between font-semibold text-[var(--ink-muted)]">
+                  <div className="flex items-center justify-between gap-1 font-semibold text-[var(--ink-muted)]">
                     <span>{t('blackSide')}</span>
                     {activeRoom.players.b && (
-                      <span className="font-mono text-[var(--accent)]">
+                      <span className="font-mono text-[var(--accent)] tabular-nums">
                         {activeRoom.players.b.elo}
-                        {activeRoom.eloSummary ? ` (${formatEloDelta(activeRoom.eloSummary.blackDelta)})` : ''}
+                        {activeRoom.eloSummary && (
+                          <span
+                            className={`ml-1 ${
+                              activeRoom.eloSummary.blackDelta > 0
+                                ? 'text-[var(--ok)]'
+                                : activeRoom.eloSummary.blackDelta < 0
+                                  ? 'text-[var(--err)]'
+                                  : 'text-[var(--ink-muted)]'
+                            }`}
+                          >
+                            ({formatEloDelta(activeRoom.eloSummary.blackDelta)})
+                          </span>
+                        )}
                       </span>
                     )}
                   </div>
-                  <div className="mt-0.5 truncate font-semibold text-[var(--ink-main)]">
-                    {activeRoom.players.b ? activeRoom.players.b.name : t('pvpWaitingDot')}
+                  <div className="mt-1 flex items-center gap-2">
+                    {activeRoom.players.b && (
+                      <PlayerProfileAvatar
+                        displayName={activeRoom.players.b.name}
+                        sizeClass="h-6 w-6 text-[11px]"
+                      />
+                    )}
+                    <div className="truncate font-semibold text-[var(--ink-main)]">
+                      {activeRoom.players.b ? activeRoom.players.b.name : t('pvpWaitingDot')}
+                    </div>
                   </div>
-                  <div className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
-                    {activeRoom.players.b
-                      ? `${activeRoom.players.b.rankTier} · ${activeRoom.players.b.connected ? t('pvpOnline') : t('pvpOffline')}`
-                      : t('pvpEmptySeatLabel')}
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--ink-muted)]">
+                    {activeRoom.players.b ? (
+                      <>
+                        <TierTag tier={activeRoom.players.b.rankTier} compact />
+                        <span>{activeRoom.players.b.connected ? t('pvpOnline') : t('pvpOffline')}</span>
+                      </>
+                    ) : (
+                      <span>{t('pvpEmptySeatLabel')}</span>
+                    )}
                   </div>
                 </div>
               </div>
@@ -1770,6 +1869,28 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
           setLegalTargets([]);
         }}
       />
+
+      {activeRoom && activeRoom.status === 'finished' && (
+        <MatchOutcomeOverlay
+          open={outcomeOpen}
+          kind={pvpOutcomeKind}
+          detailText={activeRoom.resultText || undefined}
+          rated={activeRoom.rated && (seat === 'w' || seat === 'b')}
+          eloBefore={myEloBefore}
+          eloAfter={myEloAfter}
+          eloDelta={myDelta}
+          primaryActionLabel={seat === 'w' || seat === 'b' ? t('pvpRematchBtn') : undefined}
+          onPrimaryAction={
+            seat === 'w' || seat === 'b'
+              ? () => {
+                  setOutcomeOpen(false);
+                  handleRematch();
+                }
+              : undefined
+          }
+          onClose={() => setOutcomeOpen(false)}
+        />
+      )}
     </div>
   );
 }

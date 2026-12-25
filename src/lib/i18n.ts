@@ -381,6 +381,46 @@ export interface TranslationDict {
   pvpErrRematch: string;
   pvpErrChat: string;
 
+  // Match Outcome & ELO Animations + Badges
+  outcomeWinTitle: string;
+  outcomeLossTitle: string;
+  outcomeDrawTitle: string;
+  outcomeWhiteWinTitle: string;
+  outcomeBlackWinTitle: string;
+  outcomeWinSub: string;
+  outcomeLossSub: string;
+  outcomeDrawSub: string;
+  outcomePracticeNote: string;
+  outcomeViewBtn: string;
+  outcomePlayAgain: string;
+  outcomeCloseBtn: string;
+  outcomeEloLabel: string;
+  outcomeEloScaleNote: string;
+  outcomeTierUp: string;
+  outcomeTierDown: string;
+  eloToNextTier: string;
+  eloMaxTier: string;
+  eloStakesLabel: string;
+  profileTitleBtn: string;
+  profileStreakTag: string;
+  profilePeakTag: string;
+  badgesTitle: string;
+  badgesCount: string;
+  badgeFirstWin: string;
+  badgeStreak3: string;
+  badgeStreak5: string;
+  badgeVeteran10: string;
+  badgeTactician50: string;
+  badgeElo1500: string;
+  badgeElo1800: string;
+  badgeElo2100: string;
+  tierPemula: string;
+  tierAmatir: string;
+  tierMenengah: string;
+  tierMahir: string;
+  tierKandidatMaster: string;
+  tierMasterKlub: string;
+
   // AI Language Directive
   aiLangDirective: string;
 }
@@ -734,6 +774,45 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationDict> = {
     pvpErrRematch: 'Gagal memulai tanding ulang.',
     pvpErrChat: 'Gagal mengirim pesan obrolan.',
 
+    outcomeWinTitle: 'MENANG!',
+    outcomeLossTitle: 'KALAH',
+    outcomeDrawTitle: 'SERI',
+    outcomeWhiteWinTitle: 'PUTIH MENANG!',
+    outcomeBlackWinTitle: 'HITAM MENANG!',
+    outcomeWinSub: 'Permainan cemerlang. Kemenangan diamankan.',
+    outcomeLossSub: 'Tetap tenang. Evaluasi langkah dan coba lagi.',
+    outcomeDrawSub: 'Pertarungan seimbang berakhir remis.',
+    outcomePracticeNote: 'Mode latihan lokal (tidak mengubah rating ELO).',
+    outcomeViewBtn: 'Lihat Ringkasan Hasil',
+    outcomePlayAgain: 'Main Lagi',
+    outcomeCloseBtn: 'Tutup & Lihat Papan',
+    outcomeEloLabel: 'Perubahan Rating ELO',
+    outcomeEloScaleNote: 'Makin tinggi ELO, kenaikan makin kecil dan penurunan makin besar.',
+    outcomeTierUp: 'Naik Pangkat: {tier}',
+    outcomeTierDown: 'Turun Pangkat: {tier}',
+    eloToNextTier: '{pts} poin ke {tier}',
+    eloMaxTier: 'Tingkat tertinggi tercapai',
+    eloStakesLabel: 'Taruhan ELO setara',
+    profileTitleBtn: 'Lihat Profil',
+    profileStreakTag: 'Beruntun {n}x',
+    profilePeakTag: 'Puncak {n}',
+    badgesTitle: 'Lencana Pencapaian',
+    badgesCount: '{unlocked}/{total} terbuka',
+    badgeFirstWin: 'Menang Perdana',
+    badgeStreak3: 'Beruntun 3x',
+    badgeStreak5: 'Tak Terhentikan',
+    badgeVeteran10: '10 Partai',
+    badgeTactician50: '50 Partai',
+    badgeElo1500: 'ELO 1500+',
+    badgeElo1800: 'ELO 1800+',
+    badgeElo2100: 'Master 2100+',
+    tierPemula: 'Pemula',
+    tierAmatir: 'Amatir',
+    tierMenengah: 'Menengah',
+    tierMahir: 'Mahir',
+    tierKandidatMaster: 'Kandidat Master',
+    tierMasterKlub: 'Master Klub',
+
     aiLangDirective:
       'WAJIB jawab seluruh isi field "reply" dalam Bahasa Indonesia yang alami, jelas, dan ringkas. Jangan gunakan karakter em dash.',
   },
@@ -1085,6 +1164,45 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationDict> = {
     pvpErrResign: 'Failed to resign.',
     pvpErrRematch: 'Failed to start rematch.',
     pvpErrChat: 'Failed to send chat message.',
+
+    outcomeWinTitle: 'VICTORY!',
+    outcomeLossTitle: 'DEFEAT',
+    outcomeDrawTitle: 'DRAW',
+    outcomeWhiteWinTitle: 'WHITE WINS!',
+    outcomeBlackWinTitle: 'BLACK WINS!',
+    outcomeWinSub: 'Sharp calculation. Victory is yours.',
+    outcomeLossSub: 'Stay composed. Review the lines and bounce back.',
+    outcomeDrawSub: 'An even battle ends in a draw.',
+    outcomePracticeNote: 'Local practice mode (does not affect ELO rating).',
+    outcomeViewBtn: 'View Result Summary',
+    outcomePlayAgain: 'Play Again',
+    outcomeCloseBtn: 'Close & Inspect Board',
+    outcomeEloLabel: 'ELO Rating Change',
+    outcomeEloScaleNote: 'Higher ELO earns smaller gains and takes steeper losses.',
+    outcomeTierUp: 'Promoted: {tier}',
+    outcomeTierDown: 'Relegated: {tier}',
+    eloToNextTier: '{pts} pts to {tier}',
+    eloMaxTier: 'Highest tier reached',
+    eloStakesLabel: 'Even-match ELO stakes',
+    profileTitleBtn: 'View Profile',
+    profileStreakTag: '{n}x Streak',
+    profilePeakTag: 'Peak {n}',
+    badgesTitle: 'Achievement Badges',
+    badgesCount: '{unlocked}/{total} unlocked',
+    badgeFirstWin: 'First Victory',
+    badgeStreak3: '3-Win Streak',
+    badgeStreak5: 'Unstoppable',
+    badgeVeteran10: '10 Matches',
+    badgeTactician50: '50 Matches',
+    badgeElo1500: 'ELO 1500+',
+    badgeElo1800: 'ELO 1800+',
+    badgeElo2100: 'Master 2100+',
+    tierPemula: 'Beginner',
+    tierAmatir: 'Amateur',
+    tierMenengah: 'Intermediate',
+    tierMahir: 'Advanced',
+    tierKandidatMaster: 'Candidate Master',
+    tierMasterKlub: 'Club Master',
 
     aiLangDirective:
       'MANDATORY: Write the entire "reply" field strictly in natural, clear, concise English. Do not use em dashes.',
@@ -1438,6 +1556,45 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationDict> = {
     pvpErrRematch: 'Error al iniciar la revancha.',
     pvpErrChat: 'Error al enviar el mensaje.',
 
+    outcomeWinTitle: '¡VICTORIA!',
+    outcomeLossTitle: 'DERROTA',
+    outcomeDrawTitle: 'TABLAS',
+    outcomeWhiteWinTitle: '¡GANAN BLANCAS!',
+    outcomeBlackWinTitle: '¡GANAN NEGRAS!',
+    outcomeWinSub: 'Cálculo preciso. La victoria es tuya.',
+    outcomeLossSub: 'Mantén la calma. Revisa la partida e inténtalo de nuevo.',
+    outcomeDrawSub: 'Una batalla pareja termina en tablas.',
+    outcomePracticeNote: 'Modo de práctica local (no afecta el ELO).',
+    outcomeViewBtn: 'Ver Resumen',
+    outcomePlayAgain: 'Jugar de Nuevo',
+    outcomeCloseBtn: 'Cerrar y Ver Tablero',
+    outcomeEloLabel: 'Cambio de Rating ELO',
+    outcomeEloScaleNote: 'A mayor ELO, menor ganancia y mayor pérdida.',
+    outcomeTierUp: 'Ascenso: {tier}',
+    outcomeTierDown: 'Descenso: {tier}',
+    eloToNextTier: '{pts} pts para {tier}',
+    eloMaxTier: 'Nivel máximo alcanzado',
+    eloStakesLabel: 'Apuesta ELO pareja',
+    profileTitleBtn: 'Ver Perfil',
+    profileStreakTag: 'Racha {n}x',
+    profilePeakTag: 'Máx {n}',
+    badgesTitle: 'Insignias de Logro',
+    badgesCount: '{unlocked}/{total} desbloqueadas',
+    badgeFirstWin: 'Primera Victoria',
+    badgeStreak3: 'Racha de 3',
+    badgeStreak5: 'Imparable',
+    badgeVeteran10: '10 Partidas',
+    badgeTactician50: '50 Partidas',
+    badgeElo1500: 'ELO 1500+',
+    badgeElo1800: 'ELO 1800+',
+    badgeElo2100: 'Maestro 2100+',
+    tierPemula: 'Principiante',
+    tierAmatir: 'Amateur',
+    tierMenengah: 'Intermedio',
+    tierMahir: 'Avanzado',
+    tierKandidatMaster: 'Candidato Maestro',
+    tierMasterKlub: 'Maestro del Club',
+
     aiLangDirective:
       'OBLIGATORIO: Responde todo el campo "reply" en Español natural, claro y conciso. No uses rayas largas (em dash).',
   },
@@ -1789,6 +1946,45 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationDict> = {
     pvpErrResign: 'Не удалось сдаться.',
     pvpErrRematch: 'Не удалось начать реванш.',
     pvpErrChat: 'Не удалось отправить сообщение.',
+
+    outcomeWinTitle: 'ПОБЕДА!',
+    outcomeLossTitle: 'ПОРАЖЕНИЕ',
+    outcomeDrawTitle: 'НИЧЬЯ',
+    outcomeWhiteWinTitle: 'ПОБЕДА БЕЛЫХ!',
+    outcomeBlackWinTitle: 'ПОБЕДА ЧЁРНЫХ!',
+    outcomeWinSub: 'Точный расчёт. Победа за вами.',
+    outcomeLossSub: 'Не сдавайтесь. Разберите ходы и попробуйте снова.',
+    outcomeDrawSub: 'Равная борьба завершилась вничью.',
+    outcomePracticeNote: 'Локальная тренировка (не влияет на рейтинг ELO).',
+    outcomeViewBtn: 'Показать итог',
+    outcomePlayAgain: 'Сыграть снова',
+    outcomeCloseBtn: 'Закрыть и доска',
+    outcomeEloLabel: 'Изменение рейтинга ELO',
+    outcomeEloScaleNote: 'Чем выше ELO, тем меньше прибавка и больше потеря.',
+    outcomeTierUp: 'Повышение: {tier}',
+    outcomeTierDown: 'Понижение: {tier}',
+    eloToNextTier: '{pts} до ранга {tier}',
+    eloMaxTier: 'Достигнут высший ранг',
+    eloStakesLabel: 'Ставки ELO (равные)',
+    profileTitleBtn: 'Профиль',
+    profileStreakTag: 'Серия {n}x',
+    profilePeakTag: 'Пик {n}',
+    badgesTitle: 'Значки достижений',
+    badgesCount: '{unlocked}/{total} открыто',
+    badgeFirstWin: 'Первая победа',
+    badgeStreak3: 'Серия из 3',
+    badgeStreak5: 'Неудержимый',
+    badgeVeteran10: '10 партий',
+    badgeTactician50: '50 партий',
+    badgeElo1500: 'ELO 1500+',
+    badgeElo1800: 'ELO 1800+',
+    badgeElo2100: 'Мастер 2100+',
+    tierPemula: 'Новичок',
+    tierAmatir: 'Любитель',
+    tierMenengah: 'Средний',
+    tierMahir: 'Опытный',
+    tierKandidatMaster: 'Кандидат в мастера',
+    tierMasterKlub: 'Мастер клуба',
 
     aiLangDirective:
       'ОБЯЗАТЕЛЬНО: Отвечай в поле "reply" только на естественном, понятном и кратком русском языке. Не используй длинное тире.',
@@ -2142,6 +2338,45 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationDict> = {
     pvpErrRematch: '再戦の開始に失敗しました。',
     pvpErrChat: 'チャット送信に失敗しました。',
 
+    outcomeWinTitle: '勝利！',
+    outcomeLossTitle: '敗北',
+    outcomeDrawTitle: '引き分け',
+    outcomeWhiteWinTitle: '白の勝利！',
+    outcomeBlackWinTitle: '黒の勝利！',
+    outcomeWinSub: '見事な読み筋でした。勝利をつかみ取りました。',
+    outcomeLossSub: '落ち着いて振り返り、次の一局に挑みましょう。',
+    outcomeDrawSub: '互角の攻防が引き分けに終わりました。',
+    outcomePracticeNote: 'ローカル練習モード（ELOは変動しません）。',
+    outcomeViewBtn: '結果サマリーを表示',
+    outcomePlayAgain: 'もう一度対局',
+    outcomeCloseBtn: '閉じて盤面を見る',
+    outcomeEloLabel: 'ELOレート変動',
+    outcomeEloScaleNote: 'ELOが高いほど上昇幅は小さく、下降幅は大きくなります。',
+    outcomeTierUp: '昇格: {tier}',
+    outcomeTierDown: '降格: {tier}',
+    eloToNextTier: '{tier}まであと{pts}pt',
+    eloMaxTier: '最高ランク到達',
+    eloStakesLabel: '同格戦のELO変動目安',
+    profileTitleBtn: 'プロフィール',
+    profileStreakTag: '{n}連勝',
+    profilePeakTag: '最高 {n}',
+    badgesTitle: '実績バッジ',
+    badgesCount: '{unlocked}/{total} 獲得',
+    badgeFirstWin: '初勝利',
+    badgeStreak3: '3連勝',
+    badgeStreak5: '快進撃',
+    badgeVeteran10: '10局達成',
+    badgeTactician50: '50局達成',
+    badgeElo1500: 'ELO 1500+',
+    badgeElo1800: 'ELO 1800+',
+    badgeElo2100: 'マスター 2100+',
+    tierPemula: 'ビギナー',
+    tierAmatir: 'アマチュア',
+    tierMenengah: '中級者',
+    tierMahir: '上級者',
+    tierKandidatMaster: '候補マスター',
+    tierMasterKlub: 'クラブマスター',
+
     aiLangDirective:
       '必須: "reply"フィールドの内容はすべて自然で分かりやすく簡潔な日本語で回答してください。長いダッシュ(em dash)は使わないでください。',
   },
@@ -2493,6 +2728,45 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationDict> = {
     pvpErrResign: '认输失败。',
     pvpErrRematch: '发起再来一局失败。',
     pvpErrChat: '发送消息失败。',
+
+    outcomeWinTitle: '胜利！',
+    outcomeLossTitle: '失败',
+    outcomeDrawTitle: '和棋',
+    outcomeWhiteWinTitle: '白方胜！',
+    outcomeBlackWinTitle: '黑方胜！',
+    outcomeWinSub: '精妙计算，拿下本局胜利。',
+    outcomeLossSub: '保持冷静，复盘之后再战一局。',
+    outcomeDrawSub: '势均力敌，本局握手言和。',
+    outcomePracticeNote: '本地练习模式（不影响ELO分数）。',
+    outcomeViewBtn: '查看赛果详情',
+    outcomePlayAgain: '再来一局',
+    outcomeCloseBtn: '关闭并查看棋盘',
+    outcomeEloLabel: 'ELO分数变化',
+    outcomeEloScaleNote: 'ELO越高，赢分越少，扣分越多。',
+    outcomeTierUp: '晋升段位：{tier}',
+    outcomeTierDown: '降级段位：{tier}',
+    eloToNextTier: '距{tier}还差{pts}分',
+    eloMaxTier: '已达最高段位',
+    eloStakesLabel: '同分对局ELO变动',
+    profileTitleBtn: '查看资料',
+    profileStreakTag: '{n}连胜',
+    profilePeakTag: '最高 {n}',
+    badgesTitle: '成就徽章',
+    badgesCount: '已解锁 {unlocked}/{total}',
+    badgeFirstWin: '首场胜利',
+    badgeStreak3: '三连胜',
+    badgeStreak5: '势不可挡',
+    badgeVeteran10: '十局老手',
+    badgeTactician50: '五十局大师',
+    badgeElo1500: 'ELO 1500+',
+    badgeElo1800: 'ELO 1800+',
+    badgeElo2100: '大师 2100+',
+    tierPemula: '新手',
+    tierAmatir: '业余',
+    tierMenengah: '进阶',
+    tierMahir: '高手',
+    tierKandidatMaster: '候补大师',
+    tierMasterKlub: '俱乐部大师',
 
     aiLangDirective:
       '必须严格使用自然、清晰、简洁的简体中文填写整个 "reply" 字段。不要使用长破折号(em dash)。',

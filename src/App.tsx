@@ -45,6 +45,8 @@ import {
   type DeniaDialogEvent,
 } from './lib/deniaEngine';
 import { getAvatarGlyph } from './lib/profileService';
+import { TIER_VISUALS } from './lib/badges';
+import { MatchOutcomeOverlay, type MatchOutcomeKind } from './components/MatchOutcomeOverlay';
 import { TemplateSwitcher } from './components/TemplateSwitcher';
 import { FlipBoardStage } from './components/FlipBoardStage';
 import {
@@ -285,6 +287,26 @@ function AppContent() {
   const pgn = game.pgn() || '*';
   const fen = game.fen();
   void boardVersion;
+
+  const [outcomeOpen, setOutcomeOpen] = useState(false);
+  const prevGameOverRef = useRef(false);
+
+  useEffect(() => {
+    if (isGameOver && !prevGameOverRef.current) {
+      setOutcomeOpen(true);
+    } else if (!isGameOver && prevGameOverRef.current) {
+      setOutcomeOpen(false);
+    }
+    prevGameOverRef.current = isGameOver;
+  }, [isGameOver]);
+
+  const simOutcomeKind: MatchOutcomeKind = useMemo(() => {
+    if (!inCheckmate) return 'draw';
+    const winnerSide = turn === 'w' ? 'b' : 'w';
+    if (gameMode === 'ai-black') return winnerSide === 'w' ? 'win' : 'loss';
+    if (gameMode === 'ai-white') return winnerSide === 'b' ? 'win' : 'loss';
+    return winnerSide === 'w' ? 'white_win' : 'black_win';
+  }, [inCheckmate, turn, gameMode]);
 
   const statusText = useMemo(() => {
     if (isChatLoading) return t('statusContactingApi');
@@ -912,8 +934,16 @@ function AppContent() {
                       {profile.displayName.slice(0, 1).toUpperCase()}
                     </span>
                   )}
-                  <span className="hidden max-w-[90px] truncate md:inline">{profile.displayName}</span>
-                  <span className="hidden font-mono text-[var(--accent)] tabular-nums sm:inline">{profile.elo}</span>
+                  <span className="hidden max-w-[96px] truncate md:inline">{profile.displayName}</span>
+                  <span
+                    aria-hidden="true"
+                    className={`hidden text-xs leading-none sm:inline ${TIER_VISUALS[profile.rankTier].textClass}`}
+                  >
+                    {TIER_VISUALS[profile.rankTier].badgeGlyph}
+                  </span>
+                  <span className="hidden font-mono font-bold text-[var(--accent)] tabular-nums sm:inline">
+                    {profile.elo}
+                  </span>
                 </>
               ) : (
                 <>
@@ -1251,11 +1281,22 @@ function AppContent() {
                   }`}
                 >
                   <span>{statusText}</span>
-                  {openingName && (
-                    <span className="text-xs font-normal italic text-[var(--ink-muted)]">
-                      {openingName}
-                    </span>
-                  )}
+                  <div className="flex items-center gap-3">
+                    {openingName && (
+                      <span className="text-xs font-normal italic text-[var(--ink-muted)]">
+                        {openingName}
+                      </span>
+                    )}
+                    {isGameOver && (
+                      <button
+                        type="button"
+                        onClick={() => setOutcomeOpen(true)}
+                        className="text-xs font-semibold text-[var(--accent)] underline-offset-4 hover:underline"
+                      >
+                        {t('outcomeViewBtn')}
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {/* Segmented control matching Android tabs */}
@@ -1385,6 +1426,19 @@ function AppContent() {
       />
 
       <AccountModal open={accountOpen} onClose={() => setAccountOpen(false)} />
+
+      <MatchOutcomeOverlay
+        open={view === 'simulator' && isGameOver && outcomeOpen}
+        kind={simOutcomeKind}
+        detailText={statusText}
+        isPractice
+        primaryActionLabel={t('outcomePlayAgain')}
+        onPrimaryAction={() => {
+          setOutcomeOpen(false);
+          handleReset();
+        }}
+        onClose={() => setOutcomeOpen(false)}
+      />
     </div>
   );
 }
