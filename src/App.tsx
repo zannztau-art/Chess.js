@@ -1,0 +1,942 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Chess, type Move, type PieceSymbol, type Square } from 'chess.js';
+import { Download, Moon, RotateCcw, Sun, Undo2, ArrowUpDown } from 'lucide-react';
+import {
+  detectOpening,
+  evalToPercentage,
+  evaluateBoard,
+  explainInvalidCode,
+  formatEvalLabel,
+  getBestAiMove,
+  isHumanTurnForMode,
+  PIECE_NAMES,
+  resolveSmartMove,
+  type GameMode,
+} from './lib/chessLogic';
+import {
+  buildChessSystemPrompt,
+  callProviderApi,
+  parseBotJson,
+  PROVIDERS,
+  type ApiProvider,
+  type ApiTurnMessage,
+} from './lib/chatbotApi';
+import { downloadAndroidProjectZip, getAndroidProjectFiles } from './lib/androidProject';
+import { ChessBoard, type ActiveAnimation } from './components/ChessBoard';
+import { ChatbotPanel, type UiChatMessage } from './components/ChatbotPanel';
+import { CodeConsolePanel, type ConsoleEntry } from './components/CodeConsolePanel';
+import { ScoresheetPanel } from './components/ScoresheetPanel';
+import { PromotionModal } from './components/PromotionModal';
+import { AndroidProjectView } from './components/AndroidProjectView';
+
+type AppView = 'simulator' | 'android';
+type RightTab = 'chat' | 'code' | 'scoresheet';
+
+const SESSION_KEY = 'klub_catur_api_cfg';
+
+export default function App() {
+  const gameRef = useRef<Chess>(new Chess());
+  const nextIdRef = useRef(1);
+  const aiTimerRef = useRef<number | null>(null);
+  const chatAbortRef = useRef<AbortController | null>(null);
+  const apiHistoryRef = useRef<ApiTurnMessage[]>([]);
+
+  const androidFiles = useMemo(() => getAndroidProjectFiles(), []);
+
+  const [view, setView] = useState<AppView>('simulator');
+  const [rightTab, setRightTab] = useState<RightTab>('chat');
+  const [isDark, setIsDark] = useState(false);
+
+  // Version counter triggers React re-renders cleanly after mutating gameRef
+  const [boardVersion, setBoardVersion] = useState(0);
+  const [flipped, setFlipped] = useState(false);
+  const [gameMode, setGameMode] = useState<GameMode>('sandbox');
+  const [aiDepth, setAiDepth] = useState(2);
+  const [selectedSquare, setSelectedSquare] = useState<Square | null>(null);
+  const [legalTargets, setLegalTargets] = useState<Move[]>([]);
+  const [lastMove, setLastMove] = useState<{ from: Square; to: Square } | null>(null);
+  const [pendingPromo, setPendingPromo] = useState<{ from: Square; to: Square; color: 'w' | 'b' } | null>(null);
+  const [activeAnim, setActiveAnim] = useState<ActiveAnimation | null>(null);
+  const [isAnimating, setIsAnimating] = useState(false);
+  const [isAiThinking, setIsAiThinking] = useState(false);
+  const [isChatLoading, setIsChatLoading] = useState(false);
+  const [downloadingZip, setDownloadingZip] = useState(false);
+
+  // Chatbot API state
+  const [apiProvider, setApiProvider] = useState<ApiProvider>('gemini');
+  const [apiModel, setApiModel] = useState('gemini-3.5-flash-lite');
+  const [apiCustomUrl, setApiCustomUrl] = useState('https://api.groq.com/openai/v1/chat/completions');
+  const [apiKey, setApiKey] = useState('');
+  const [autoChatReply, setAutoChatReply] = useState(false);
+  const [rememberKey, setRememberKey] = useState(false);
+  const [configExpanded, setConfigExpanded] = useState(true);
+  const [chatMessages, setChatMessages] = useState<UiChatMessage[]>([]);
+
+  const [consoleEntries, setConsoleEntries] = useState<ConsoleEntry[]>([
+    {
+      id: 0,
+      text: 'Konsol lokal siap. Ketik kode seperti e4 lalu c6, atau pakai tab Chatbot API.',
+      tone: 'info',
+    },
+  ]);
+
+  // Restore optional sessionStorage API config on mount
+  useEffect(() => {
+    try {
+      const raw = sessionStorage.getItem(SESSION_KEY);
+      if (!raw) return;
+      const cfg = JSON.parse(raw);
+      if (cfg.provider) setApiProvider(cfg.provider);
+      if (cfg.model) {
+        setApiModel(
+          cfg.provider === 'gemini' && cfg.model === 'gemini-2.5-flash'
+            ? 'gemini-3.5-flash-lite'
+            : cfg.model
+        );
+      }
+      if (cfg.customUrl) setApiCustomUrl(cfg.customUrl);
+      if (cfg.apiKey && cfg.provider !== 'gemini') setApiKey(cfg.apiKey);
+      if (typeof cfg.autoChatReply === 'boolean') setAutoChatReply(cfg.autoChatReply);
+      setRememberKey(true);
+    } catch {
+      sessionStorage.removeItem(SESSION_KEY);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!rememberKey) {
+      sessionStorage.removeItem(SESSION_KEY);
+      return;
+    }
+    sessionStorage.setItem(
+      SESSION_KEY,
+      JSON.stringify({
+        provider: apiProvider,
+        model: apiModel,
+        customUrl: apiCustomUrl,
+        apiKey: apiProvider === 'gemini' ? '' : apiKey,
+        autoChatReply,
+      })
+    );
+  }, [rememberKey, apiProvider, apiModel, apiCustomUrl, apiKey, autoChatReply]);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', isDark);
+  }, [isDark]);
+
+  useEffect(() => {
+    return () => {
+      if (aiTimerRef.current) window.clearTimeout(aiTimerRef.current);
+      chatAbortRef.current?.abort();
+    };
+  }, []);
+
+  const bump = useCallback(() => setBoardVersion((v) => v + 1), []);
+
+  const logConsole = useCallback((text: string, tone: ConsoleEntry['tone'] = 'info') => {
+    const id = nextIdRef.current++;
+    setConsoleEntries((prev) => [...prev.slice(-39), { id, text, tone }]);
+  }, []);
+
+  const appendChat = useCallback(
+    (role: UiChatMessage['role'], label: string, text: string, executedMoves?: string[]) => {
+      const id = nextIdRef.current++;
+      setChatMessages((prev) => [...prev, { id, role, label, text, executedMoves }]);
+    },
+    []
+  );
+
+  // Derived chess state
+  const game = gameRef.current;
+  const board = game.board();
+  const turn = game.turn();
+  const history = game.history();
+  const inCheck = game.inCheck();
+  const inCheckmate = game.isCheckmate();
+  const inStalemate = game.isStalemate();
+  const inDraw = game.isDraw();
+  const isGameOver = game.isGameOver();
+  const openingName = detectOpening(history);
+  const rawEval = evaluateBoard(game);
+  const evalLabel = formatEvalLabel(rawEval);
+  const evalPercent = evalToPercentage(rawEval);
+  const isHumanTurn = isHumanTurnForMode(gameMode, turn);
+  const isBusy = isAnimating || isAiThinking || isChatLoading;
+  const legalSanSamples = !isGameOver && isHumanTurn ? game.moves().slice(0, 8) : [];
+  const pgn = game.pgn() || '*';
+  const fen = game.fen();
+  void boardVersion;
+
+  const statusText = useMemo(() => {
+    if (isChatLoading) return 'Menghubungi Chatbot API...';
+    if (isAiThinking) return 'Mesin lokal sedang menganalisis langkah terbaik...';
+    if (inCheckmate) return `SKAKMAT: ${turn === 'w' ? 'Hitam' : 'Putih'} menang.`;
+    if (inStalemate) return 'Permainan berakhir seri (Stalemate).';
+    if (inDraw) return 'Permainan berakhir seri (Remis).';
+    const side = turn === 'w' ? 'Putih' : 'Hitam';
+    return `Giliran ${side} melangkah${inCheck ? ' (Skak)' : '.'}`;
+  }, [isChatLoading, isAiThinking, inCheckmate, inStalemate, inDraw, turn, inCheck]);
+
+  // Ref mirroring latest state for async callbacks
+  const stateRef = useRef({
+    gameMode,
+    aiDepth,
+    autoChatReply,
+    apiProvider,
+    apiModel,
+    apiKey,
+    apiCustomUrl,
+    isBusy,
+  });
+  stateRef.current = {
+    gameMode,
+    aiDepth,
+    autoChatReply,
+    apiProvider,
+    apiModel,
+    apiKey,
+    apiCustomUrl,
+    isBusy,
+  };
+
+  const runLocalAiMove = useCallback(() => {
+    const g = gameRef.current;
+    if (g.isGameOver()) return;
+    setIsAiThinking(true);
+    window.setTimeout(() => {
+      const result = getBestAiMove(g.fen(), stateRef.current.aiDepth);
+      setIsAiThinking(false);
+      if (!result) {
+        bump();
+        return;
+      }
+      const mv = g.move(result.move);
+      const side = mv.color === 'w' ? 'Putih' : 'Hitam';
+      const capNote = mv.captured ? ` dan memakan ${PIECE_NAMES[mv.captured]}` : '';
+      logConsole(`Mesin lokal (${side}) memilih kode: ${mv.san}${capNote}.`, 'ai');
+
+      const token = nextIdRef.current++;
+      setSelectedSquare(null);
+      setLegalTargets([]);
+      setLastMove({ from: mv.from, to: mv.to });
+      setIsAnimating(true);
+      setActiveAnim({ move: mv, token });
+      bump();
+      window.setTimeout(() => {
+        setIsAnimating(false);
+        setActiveAnim(null);
+        bump();
+      }, 260);
+    }, 60);
+  }, [bump, logConsole]);
+
+  const maybeTriggerAiTurn = useCallback(() => {
+    const g = gameRef.current;
+    if (g.isGameOver()) return;
+    if (!isHumanTurnForMode(stateRef.current.gameMode, g.turn())) {
+      if (aiTimerRef.current) window.clearTimeout(aiTimerRef.current);
+      aiTimerRef.current = window.setTimeout(() => runLocalAiMove(), 200);
+    }
+  }, [runLocalAiMove]);
+
+  const sendChatToApi = useCallback(
+    async (userMessage: string, isAutoTurn = false) => {
+      const trimmed = userMessage.trim();
+      if (!trimmed) return;
+      const cfg = stateRef.current;
+
+      if (!cfg.apiModel.trim()) {
+        appendChat(
+          'error',
+          'Konfigurasi Belum Lengkap',
+          'Isi nama model terlebih dahulu pada Pengaturan Koneksi API.'
+        );
+        return;
+      }
+      if (!cfg.apiKey.trim() && cfg.apiProvider !== 'gemini' && cfg.apiProvider !== 'custom') {
+        appendChat(
+          'error',
+          'API Key Kosong',
+          'Masukkan API Key untuk penyedia yang dipilih sebelum mengirim pesan.'
+        );
+        setConfigExpanded(true);
+        setRightTab('chat');
+        return;
+      }
+
+      if (!isAutoTurn) {
+        appendChat('user', 'Anda', trimmed);
+      }
+      apiHistoryRef.current.push({ role: 'user', content: trimmed });
+      if (apiHistoryRef.current.length > 12) {
+        apiHistoryRef.current = apiHistoryRef.current.slice(-12);
+      }
+
+      setIsChatLoading(true);
+      const controller = new AbortController();
+      chatAbortRef.current = controller;
+
+      try {
+        const g = gameRef.current;
+        const turnName = g.turn() === 'w' ? 'Putih' : 'Hitam';
+        const statusDesc = g.isCheckmate()
+          ? 'Skakmat (permainan selesai)'
+          : g.isDraw()
+            ? 'Seri / Remis (permainan selesai)'
+            : g.inCheck()
+              ? `Berjalan (${turnName} sedang Skak)`
+              : 'Berjalan normal';
+
+        const systemPrompt = buildChessSystemPrompt({
+          turnName,
+          statusDesc,
+          fen: g.fen(),
+          pgn: g.pgn(),
+          legalMoves: g.moves(),
+        });
+
+        const rawReply = await callProviderApi({
+          provider: cfg.apiProvider,
+          model: cfg.apiModel.trim(),
+          apiKey: cfg.apiKey.trim(),
+          customUrl: cfg.apiCustomUrl.trim(),
+          systemPrompt,
+          messages: apiHistoryRef.current,
+          signal: controller.signal,
+        });
+
+        const parsed = parseBotJson(rawReply);
+        apiHistoryRef.current.push({ role: 'assistant', content: parsed.reply });
+
+        if (parsed.action === 'reset') {
+          g.reset();
+          setLastMove(null);
+          setSelectedSquare(null);
+          setLegalTargets([]);
+          bump();
+          logConsole('Chatbot mereset papan ke posisi awal.', 'info');
+        } else if (parsed.action === 'undo' && g.history().length > 0) {
+          g.undo();
+          const hist = g.history({ verbose: true });
+          const prev = hist[hist.length - 1];
+          setLastMove(prev ? { from: prev.from, to: prev.to } : null);
+          bump();
+          logConsole('Chatbot membatalkan langkah terakhir.', 'info');
+        }
+
+        const providerLabel = `Chatbot ${cfg.apiProvider.toUpperCase()} (${cfg.apiModel.trim()})`;
+        appendChat('assistant', providerLabel, parsed.reply, parsed.moves);
+
+        setIsChatLoading(false);
+        chatAbortRef.current = null;
+
+        if (parsed.moves.length > 0) {
+          let idx = 0;
+          const step = () => {
+            if (idx >= parsed.moves.length || gameRef.current.isGameOver()) {
+              bump();
+              return;
+            }
+            const tok = parsed.moves[idx++];
+            const mv = resolveSmartMove(gameRef.current, tok);
+            if (!mv) {
+              appendChat(
+                'error',
+                'Peringatan Validasi Langkah',
+                `Langkah "${tok}" dari AI tidak legal di posisi ini dan dilewati.`
+              );
+              bump();
+              return;
+            }
+            const token = nextIdRef.current++;
+            setSelectedSquare(null);
+            setLegalTargets([]);
+            setLastMove({ from: mv.from, to: mv.to });
+            setIsAnimating(true);
+            setActiveAnim({ move: mv, token });
+            bump();
+            window.setTimeout(() => {
+              setIsAnimating(false);
+              setActiveAnim(null);
+              bump();
+              window.setTimeout(step, 60);
+            }, 250);
+          };
+          step();
+        }
+      } catch (err: unknown) {
+        apiHistoryRef.current.pop();
+        if (err instanceof Error && err.name === 'AbortError') {
+          appendChat('error', 'Dibatalkan', 'Permintaan ke Chatbot API dibatalkan oleh pengguna.');
+        } else {
+          appendChat(
+            'error',
+            'Gagal Menghubungi API',
+            err instanceof Error ? err.message : 'Terjadi kesalahan jaringan atau CORS.'
+          );
+        }
+        setIsChatLoading(false);
+        chatAbortRef.current = null;
+      }
+    },
+    [appendChat, bump, logConsole]
+  );
+
+  const executeAnimatedMove = useCallback(
+    (mv: Move, silent = false, source: 'human' | 'local-ai' | 'chatbot' = 'human', onDone?: () => void) => {
+      const token = nextIdRef.current++;
+      setIsAnimating(true);
+      setLastMove({ from: mv.from, to: mv.to });
+      setSelectedSquare(null);
+      setLegalTargets([]);
+      setActiveAnim({ move: mv, token });
+
+      if (!silent) {
+        const side = mv.color === 'w' ? 'Putih' : 'Hitam';
+        const op = detectOpening(gameRef.current.history());
+        const capNote = mv.captured ? ` (memakan ${PIECE_NAMES[mv.captured]})` : '';
+        logConsole(
+          `${side} melangkah ${mv.san} (${mv.from} ke ${mv.to})${capNote}${op ? `, Pembukaan: ${op}` : ''}.`,
+          'ok'
+        );
+      }
+      bump();
+
+      window.setTimeout(() => {
+        setIsAnimating(false);
+        setActiveAnim(null);
+        bump();
+        if (onDone) {
+          onDone();
+          return;
+        }
+        const g = gameRef.current;
+        if (g.isGameOver()) return;
+        const cfg = stateRef.current;
+        if (source === 'human' && cfg.gameMode === 'sandbox' && cfg.autoChatReply) {
+          if (cfg.apiKey.trim() || cfg.apiProvider === 'gemini' || cfg.apiProvider === 'custom') {
+            void sendChatToApi(
+              `Saya baru menjalankan langkah ${mv.san}. Sekarang giliranmu: pilih 1 langkah legal di papan dan jelaskan singkat alasanmu!`,
+              true
+            );
+            return;
+          }
+        }
+        maybeTriggerAiTurn();
+      }, 250);
+    },
+    [bump, logConsole, maybeTriggerAiTurn, sendChatToApi]
+  );
+
+  const playSequence = useCallback(
+    (tokens: string[]) => {
+      let idx = 0;
+      const step = () => {
+        const g = gameRef.current;
+        if (idx >= tokens.length || g.isGameOver()) {
+          maybeTriggerAiTurn();
+          return;
+        }
+        const tok = tokens[idx++];
+        const mv = resolveSmartMove(g, tok);
+        if (!mv) {
+          logConsole(explainInvalidCode(g, tok), 'err');
+          bump();
+          return;
+        }
+        executeAnimatedMove(mv, false, 'human', () => {
+          window.setTimeout(step, 60);
+        });
+      };
+      step();
+    },
+    [bump, executeAnimatedMove, logConsole, maybeTriggerAiTurn]
+  );
+
+  const attemptBoardMove = (from: Square, to: Square) => {
+    const g = gameRef.current;
+    const moves = g.moves({ square: from, verbose: true }).filter((m) => m.to === to);
+    if (moves.length === 0) {
+      setSelectedSquare(null);
+      setLegalTargets([]);
+      return;
+    }
+    if (moves.some((m) => m.promotion)) {
+      setPendingPromo({ from, to, color: g.turn() });
+      return;
+    }
+    const mv = g.move({ from, to });
+    if (mv) executeAnimatedMove(mv, false, 'human');
+  };
+
+  const handleSquareClick = (sqName: Square) => {
+    const g = gameRef.current;
+    if (isBusy || g.isGameOver() || !isHumanTurn) return;
+
+    if (selectedSquare === sqName) {
+      setSelectedSquare(null);
+      setLegalTargets([]);
+      return;
+    }
+
+    if (selectedSquare && legalTargets.some((m) => m.to === sqName)) {
+      attemptBoardMove(selectedSquare, sqName);
+      return;
+    }
+
+    const piece = g.get(sqName);
+    if (piece && piece.color === g.turn()) {
+      setSelectedSquare(sqName);
+      setLegalTargets(g.moves({ square: sqName, verbose: true }));
+    } else {
+      setSelectedSquare(null);
+      setLegalTargets([]);
+    }
+  };
+
+  const handleReset = () => {
+    if (aiTimerRef.current) window.clearTimeout(aiTimerRef.current);
+    chatAbortRef.current?.abort();
+    gameRef.current.reset();
+    setSelectedSquare(null);
+    setLegalTargets([]);
+    setLastMove(null);
+    setPendingPromo(null);
+    setActiveAnim(null);
+    setIsAnimating(false);
+    setIsAiThinking(false);
+    bump();
+    logConsole('Papan dikembalikan ke posisi awal.', 'info');
+    maybeTriggerAiTurn();
+  };
+
+  const handleUndo = () => {
+    const g = gameRef.current;
+    if (isBusy || g.history().length === 0) return;
+    g.undo();
+    if (gameMode !== 'sandbox' && !isHumanTurnForMode(gameMode, g.turn()) && g.history().length > 0) {
+      g.undo();
+    }
+    const hist = g.history({ verbose: true });
+    const prev = hist[hist.length - 1];
+    setLastMove(prev ? { from: prev.from, to: prev.to } : null);
+    setSelectedSquare(null);
+    setLegalTargets([]);
+    bump();
+    logConsole('Langkah terakhir dibatalkan (Undo).', 'info');
+    maybeTriggerAiTurn();
+  };
+
+  const handleHint = () => {
+    const g = gameRef.current;
+    if (g.isGameOver()) {
+      logConsole('Permainan sudah selesai, tidak ada saran langkah.', 'err');
+      return;
+    }
+    const best = getBestAiMove(g.fen(), aiDepth);
+    if (best) {
+      const side = g.turn() === 'w' ? 'Putih' : 'Hitam';
+      logConsole(
+        `Saran mesin lokal untuk ${side}: coba kode ${best.move.san} (${best.move.from} ke ${best.move.to}).`,
+        'ai'
+      );
+    }
+  };
+
+  const handleDemoCaroKann = () => {
+    if (aiTimerRef.current) window.clearTimeout(aiTimerRef.current);
+    gameRef.current.reset();
+    setSelectedSquare(null);
+    setLegalTargets([]);
+    setLastMove(null);
+    bump();
+    logConsole('Memuat simulasi Pertahanan Caro-Kann: 1. e4 c6 2. d4 d5.', 'ai');
+    playSequence(['e4', 'c6', 'd4', 'd5']);
+  };
+
+  const handleCodeInput = (rawInput: string) => {
+    if (isBusy) return;
+    const text = rawInput.trim();
+    if (!text) return;
+    const lower = text.toLowerCase();
+
+    if (['saran', 'hint', 'rekomendasi', 'best'].includes(lower)) {
+      handleHint();
+      return;
+    }
+    if (['ai', 'ai jalan', 'auto', 'bot'].includes(lower)) {
+      runLocalAiMove();
+      return;
+    }
+    if (['undo', 'batal', 'mundur'].includes(lower)) {
+      handleUndo();
+      return;
+    }
+    if (['reset', 'ulang', 'baru'].includes(lower)) {
+      handleReset();
+      return;
+    }
+    if (lower.includes('caro')) {
+      handleDemoCaroKann();
+      return;
+    }
+    if (lower.includes('sicilian')) {
+      gameRef.current.reset();
+      bump();
+      playSequence(['e4', 'c5', 'Nf3', 'd6', 'd4']);
+      return;
+    }
+    if (lower.includes('italian')) {
+      gameRef.current.reset();
+      bump();
+      playSequence(['e4', 'e5', 'Nf3', 'Nc6', 'Bc4']);
+      return;
+    }
+
+    const cleaned = text.replace(/\d+\.+/g, ' ').trim();
+    const tokens = cleaned.split(/[\s,]+/).filter(Boolean);
+    if (tokens.length === 1) {
+      const mv = resolveSmartMove(gameRef.current, tokens[0]);
+      if (mv) {
+        executeAnimatedMove(mv, false, 'human');
+      } else {
+        logConsole(explainInvalidCode(gameRef.current, tokens[0]), 'err');
+      }
+    } else if (tokens.length > 1) {
+      playSequence(tokens);
+    }
+  };
+
+  const copyText = async (text: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      logConsole(`${label} berhasil disalin ke papan klip.`, 'ok');
+    } catch {
+      logConsole(`Gagal menyalin ${label}: izin papan klip diblokir.`, 'err');
+    }
+  };
+
+  const handleHeaderDownload = async () => {
+    setDownloadingZip(true);
+    try {
+      await downloadAndroidProjectZip(androidFiles);
+    } finally {
+      setDownloadingZip(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-[var(--bg-page)] text-[var(--ink-main)]">
+      {/* 3-zone Top Navigation Bar */}
+      <header className="sticky top-0 z-30 border-b border-[var(--border)] bg-[var(--bg-surface)]">
+        <div className="mx-auto flex h-16 max-w-[1220px] items-center justify-between gap-2 px-3 sm:gap-8 sm:px-6">
+          <button
+            type="button"
+            onClick={() => setView('simulator')}
+            className="font-display shrink-0 whitespace-nowrap text-[15px] font-bold tracking-tight text-[var(--ink-main)] sm:text-xl"
+          >
+            Klub Catur Klasik
+          </button>
+
+          <nav className="flex items-center gap-3 text-xs font-medium sm:gap-6 sm:text-sm" aria-label="Navigasi utama">
+            <button
+              type="button"
+              onClick={() => setView('simulator')}
+              className={`shrink-0 whitespace-nowrap border-b-2 py-1 transition-colors ${
+                view === 'simulator'
+                  ? 'border-[var(--accent)] font-semibold text-[var(--ink-main)]'
+                  : 'border-transparent text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
+              }`}
+            >
+              Simulator
+            </button>
+            <button
+              type="button"
+              onClick={() => setView('android')}
+              className={`shrink-0 whitespace-nowrap border-b-2 py-1 transition-colors ${
+                view === 'android'
+                  ? 'border-[var(--accent)] font-semibold text-[var(--ink-main)]'
+                  : 'border-transparent text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
+              }`}
+            >
+              <span className="hidden sm:inline">Proyek Android</span>
+              <span className="sm:hidden">Android</span>
+            </button>
+          </nav>
+
+          <button
+            type="button"
+            onClick={handleHeaderDownload}
+            disabled={downloadingZip}
+            aria-label="Unduh ZIP proyek Android"
+            className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-[var(--accent)] px-2.5 text-xs font-semibold text-[var(--accent-fg)] transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-60 sm:min-h-[40px] sm:px-4 sm:text-sm"
+          >
+            <Download className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true" />
+            <span className="hidden sm:inline">{downloadingZip ? 'Menyiapkan...' : 'Unduh ZIP'}</span>
+            <span className="sm:hidden">ZIP</span>
+          </button>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-[1220px] px-4 py-6 sm:px-6 sm:py-8">
+        {view === 'android' ? (
+          <AndroidProjectView files={androidFiles} />
+        ) : (
+          <div className="space-y-6">
+            {/* Compact workspace toolbar */}
+            <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[var(--border)] pb-5">
+              <div>
+                <h1 className="font-display text-2xl font-bold tracking-tight text-[var(--ink-main)] sm:text-3xl">
+                  Papan Catur &amp; Pendamping AI
+                </h1>
+                <p className="mt-1 text-sm text-[var(--ink-muted)]">
+                  Pratinjau interaktif dari aplikasi Android Kotlin &amp; Jetpack Compose ({androidFiles.length} file siap diunduh).
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-end gap-2">
+                <label className="flex flex-col gap-1">
+                  <span className="text-[11px] font-semibold text-[var(--ink-muted)]">Mode</span>
+                  <select
+                    value={gameMode}
+                    disabled={isBusy}
+                    onChange={(e) => {
+                      const nextMode = e.target.value as GameMode;
+                      setGameMode(nextMode);
+                      window.setTimeout(() => {
+                        if (!isHumanTurnForMode(nextMode, gameRef.current.turn())) {
+                          runLocalAiMove();
+                        }
+                      }, 120);
+                    }}
+                    className="min-h-[40px] rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--ink-main)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)] disabled:opacity-50"
+                  >
+                    <option value="sandbox">Simulasi Bebas</option>
+                    <option value="ai-black">Lawan Mesin (Putih)</option>
+                    <option value="ai-white">Lawan Mesin (Hitam)</option>
+                  </select>
+                </label>
+
+                <label className="flex flex-col gap-1">
+                  <span className="text-[11px] font-semibold text-[var(--ink-muted)]">Depth</span>
+                  <select
+                    value={aiDepth}
+                    disabled={isBusy}
+                    onChange={(e) => setAiDepth(Number(e.target.value))}
+                    className="min-h-[40px] rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--ink-main)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)] disabled:opacity-50"
+                  >
+                    <option value={1}>Depth 1</option>
+                    <option value={2}>Depth 2</option>
+                    <option value={3}>Depth 3</option>
+                  </select>
+                </label>
+
+                <button
+                  type="button"
+                  onClick={() => setIsDark((v) => !v)}
+                  aria-label={isDark ? 'Ganti ke tema terang' : 'Ganti ke tema gelap'}
+                  aria-pressed={isDark}
+                  className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-2.5 text-[var(--ink-main)] hover:bg-[var(--bg-inset)]"
+                >
+                  {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFlipped((f) => !f)}
+                  disabled={isAnimating}
+                  aria-label="Putar papan"
+                  className="inline-flex min-h-[40px] items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-3 text-xs font-semibold text-[var(--ink-main)] hover:bg-[var(--bg-inset)] disabled:opacity-50"
+                >
+                  <ArrowUpDown className="h-3.5 w-3.5" aria-hidden="true" />
+                  Putar
+                </button>
+                <button
+                  type="button"
+                  onClick={handleUndo}
+                  disabled={isBusy || history.length === 0}
+                  aria-label="Undo langkah terakhir"
+                  className="inline-flex min-h-[40px] items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-3 text-xs font-semibold text-[var(--ink-main)] hover:bg-[var(--bg-inset)] disabled:opacity-50"
+                >
+                  <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  Undo
+                </button>
+                <button
+                  type="button"
+                  onClick={handleReset}
+                  aria-label="Reset papan"
+                  className="inline-flex min-h-[40px] items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--err)] bg-[var(--bg-surface)] px-3 text-xs font-semibold text-[var(--err)] hover:bg-[var(--err-soft)]"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                  Reset
+                </button>
+              </div>
+            </div>
+
+            {/* 2-column workspace */}
+            <div className="grid grid-cols-1 items-start gap-7 lg:grid-cols-[minmax(0,532px)_minmax(0,1fr)]">
+              {/* Left: Chess board stage */}
+              <section aria-label="Papan catur dan batang evaluasi" className="lg:sticky lg:top-24">
+                <ChessBoard
+                  board={board}
+                  turn={turn}
+                  flipped={flipped}
+                  gameMode={gameMode}
+                  selectedSquare={selectedSquare}
+                  legalTargets={legalTargets}
+                  lastMove={lastMove}
+                  inCheck={inCheck}
+                  isGameOver={isGameOver}
+                  isBusy={isBusy}
+                  isHumanTurn={isHumanTurn}
+                  evalLabel={evalLabel}
+                  evalPercent={evalPercent}
+                  activeAnimation={activeAnim}
+                  onSquareClick={handleSquareClick}
+                  onPieceDrop={attemptBoardMove}
+                />
+              </section>
+
+              {/* Right: Status + tabbed panels matching Android bottom navigation */}
+              <section className="min-w-0 space-y-4" aria-label="Panel chatbot, kode, dan buku skor">
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-4 py-3 text-sm font-semibold ${
+                    inCheckmate
+                      ? 'border-[var(--err)] bg-[var(--err-soft)] text-[var(--err)]'
+                      : 'border-[var(--border)] bg-[var(--bg-surface)] text-[var(--ink-main)]'
+                  }`}
+                >
+                  <span>{statusText}</span>
+                  {openingName && (
+                    <span className="text-xs font-normal italic text-[var(--ink-muted)]">
+                      {openingName}
+                    </span>
+                  )}
+                </div>
+
+                {/* Segmented control matching Android tabs */}
+                <div
+                  role="tablist"
+                  aria-label="Panel alat catur"
+                  className="grid grid-cols-3 gap-1 rounded-lg border border-[var(--border)] bg-[var(--bg-inset)] p-1"
+                >
+                  {(
+                    [
+                      ['chat', 'Chatbot API'],
+                      ['code', 'Kode & Mesin'],
+                      ['scoresheet', 'Buku Skor'],
+                    ] as const
+                  ).map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      role="tab"
+                      aria-selected={rightTab === id}
+                      onClick={() => setRightTab(id)}
+                      className={`min-h-[40px] whitespace-nowrap rounded-md px-3 text-xs font-semibold transition-colors sm:text-sm ${
+                        rightTab === id
+                          ? 'bg-[var(--bg-surface)] text-[var(--ink-main)] shadow-sm'
+                          : 'text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-surface)] p-5">
+                  {rightTab === 'chat' && (
+                    <ChatbotPanel
+                      provider={apiProvider}
+                      model={apiModel}
+                      apiKey={apiKey}
+                      customUrl={apiCustomUrl}
+                      autoChatReply={autoChatReply}
+                      rememberKey={rememberKey}
+                      configExpanded={configExpanded}
+                      isChatLoading={isChatLoading}
+                      isBusy={isBusy}
+                      messages={chatMessages}
+                      onProviderChange={(p) => {
+                        setApiProvider(p);
+                        const meta = PROVIDERS.find((item) => item.id === p);
+                        if (meta) setApiModel(meta.defaultModel);
+                      }}
+                      onModelChange={setApiModel}
+                      onKeyChange={setApiKey}
+                      onCustomUrlChange={setApiCustomUrl}
+                      onAutoReplyChange={setAutoChatReply}
+                      onRememberKeyChange={setRememberKey}
+                      onToggleConfig={() => setConfigExpanded((v) => !v)}
+                      onSendMessage={(msg) => void sendChatToApi(msg, false)}
+                      onAbort={() => chatAbortRef.current?.abort()}
+                      onClearChat={() => {
+                        apiHistoryRef.current = [];
+                        setChatMessages([]);
+                      }}
+                    />
+                  )}
+
+                  {rightTab === 'code' && (
+                    <CodeConsolePanel
+                      legalSanSamples={legalSanSamples}
+                      consoleEntries={consoleEntries}
+                      isBusy={isBusy}
+                      onExecuteCode={handleCodeInput}
+                      onHint={handleHint}
+                      onAiMove={runLocalAiMove}
+                      onDemoCaroKann={handleDemoCaroKann}
+                    />
+                  )}
+
+                  {rightTab === 'scoresheet' && (
+                    <ScoresheetPanel
+                      history={history}
+                      pgn={pgn}
+                      fen={fen}
+                      onCopyPgn={() => void copyText(pgn, 'Notasi PGN')}
+                      onCopyFen={() => void copyText(fen, 'Posisi FEN')}
+                    />
+                  )}
+                </div>
+              </section>
+            </div>
+          </div>
+        )}
+      </main>
+
+      <footer className="mt-10 border-t border-[var(--border)] bg-[var(--bg-surface)]">
+        <div className="mx-auto flex max-w-[1220px] flex-wrap items-center justify-between gap-2 px-4 py-4 text-xs text-[var(--ink-muted)] sm:px-6">
+          <span>Klub Catur Klasik · Web Simulator &amp; Proyek Android Kotlin + Jetpack Compose</span>
+          <button
+            type="button"
+            onClick={() => setView('android')}
+            className="font-semibold text-[var(--ink-main)] underline-offset-4 hover:underline"
+          >
+            Lihat {androidFiles.length} file Kotlin &amp; Compose
+          </button>
+        </div>
+      </footer>
+
+      <PromotionModal
+        color={pendingPromo?.color ?? null}
+        onSelect={(piece: PieceSymbol) => {
+          if (!pendingPromo) return;
+          const mv = gameRef.current.move({
+            from: pendingPromo.from,
+            to: pendingPromo.to,
+            promotion: piece,
+          });
+          setPendingPromo(null);
+          if (mv) executeAnimatedMove(mv, false, 'human');
+        }}
+        onCancel={() => {
+          setPendingPromo(null);
+          setSelectedSquare(null);
+          setLegalTargets([]);
+        }}
+      />
+    </div>
+  );
+}

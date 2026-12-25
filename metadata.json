@@ -1,0 +1,6 @@
+{
+  "name": "Klub Catur Klasik — Android Kotlin & Compose",
+  "description": "Konversi aplikasi Klub Catur Klasik ke proyek Android Kotlin & Jetpack Compose lengkap dengan simulator catur interaktif, mesin lokal, input notasi, buku skor PGN, chatbot API BYOK, dan unduhan proyek Android Studio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
