@@ -29,11 +29,12 @@ import { ScoresheetPanel } from './components/ScoresheetPanel';
 import { PromotionModal } from './components/PromotionModal';
 import { AndroidProjectView } from './components/AndroidProjectView';
 import { LobbyView } from './components/LobbyView';
+import { LobbyHubView, type PvPStartTab } from './components/LobbyHubView';
 import { AccountModal } from './components/AccountModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 
-type AppView = 'simulator' | 'lobby' | 'android';
+type AppView = 'hub' | 'simulator' | 'lobby' | 'android';
 type RightTab = 'chat' | 'code' | 'scoresheet';
 
 const SESSION_KEY = 'klub_catur_api_cfg';
@@ -67,7 +68,8 @@ function AppContent() {
     }
   }, []);
 
-  const [view, setView] = useState<AppView>(initialRoomCode ? 'lobby' : 'simulator');
+  const [view, setView] = useState<AppView>(initialRoomCode ? 'lobby' : 'hub');
+  const [pvpStartTab, setPvpStartTab] = useState<PvPStartTab>('rooms');
   const [rightTab, setRightTab] = useState<RightTab>('chat');
   const [isDark, setIsDark] = useState(false);
 
@@ -724,13 +726,24 @@ function AppContent() {
         <div className="mx-auto flex h-16 max-w-[1220px] items-center justify-between gap-2 px-3 sm:gap-8 sm:px-6">
           <button
             type="button"
-            onClick={() => setView('simulator')}
+            onClick={() => setView('hub')}
             className="font-display shrink-0 whitespace-nowrap text-[15px] font-bold tracking-tight text-[var(--ink-main)] sm:text-xl"
           >
             chess.js
           </button>
 
-          <nav className="flex items-center gap-2.5 text-xs font-medium sm:gap-6 sm:text-sm" aria-label="Navigasi utama">
+          <nav className="flex items-center gap-2 text-xs font-medium sm:gap-6 sm:text-sm" aria-label="Navigasi utama">
+            <button
+              type="button"
+              onClick={() => setView('hub')}
+              className={`shrink-0 whitespace-nowrap border-b-2 py-1 transition-colors ${
+                view === 'hub'
+                  ? 'border-[var(--accent)] font-semibold text-[var(--ink-main)]'
+                  : 'border-transparent text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
+              }`}
+            >
+              Lobby
+            </button>
             <button
               type="button"
               onClick={() => setView('simulator')}
@@ -745,15 +758,18 @@ function AppContent() {
             </button>
             <button
               type="button"
-              onClick={() => setView('lobby')}
+              onClick={() => {
+                setPvpStartTab('rooms');
+                setView('lobby');
+              }}
               className={`shrink-0 whitespace-nowrap border-b-2 py-1 transition-colors ${
                 view === 'lobby'
                   ? 'border-[var(--accent)] font-semibold text-[var(--ink-main)]'
                   : 'border-transparent text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
               }`}
             >
-              <span className="hidden sm:inline">Lobby PvP</span>
-              <span className="sm:hidden">Lobby</span>
+              <span className="hidden sm:inline">PvP Online</span>
+              <span className="sm:hidden">PvP</span>
             </button>
             <button
               type="button"
@@ -764,8 +780,8 @@ function AppContent() {
                   : 'border-transparent text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
               }`}
             >
-              <span className="hidden sm:inline">Proyek Android</span>
-              <span className="sm:hidden">Android</span>
+              <span className="hidden sm:inline">Android</span>
+              <span className="sm:hidden">Kode</span>
             </button>
           </nav>
 
@@ -817,10 +833,39 @@ function AppContent() {
       </header>
 
       <main className="mx-auto max-w-[1220px] px-4 py-6 sm:px-6 sm:py-8">
-        {view === 'android' ? (
+        {view === 'hub' ? (
+          <LobbyHubView
+            androidFileCount={androidFiles.length}
+            onOpenSimulator={(presetMode) => {
+              if (presetMode) {
+                if (aiTimerRef.current) window.clearTimeout(aiTimerRef.current);
+                setGameMode(presetMode);
+                setAiVsAiRunning(false);
+                if (presetMode === 'ai-black' || presetMode === 'ai-white') {
+                  window.setTimeout(() => {
+                    if (!isHumanTurnForMode(presetMode, gameRef.current.turn())) {
+                      runLocalAiMove(false);
+                    }
+                  }, 120);
+                }
+              }
+              setView('simulator');
+            }}
+            onOpenPvp={(tab = 'rooms') => {
+              setPvpStartTab(tab);
+              setView('lobby');
+            }}
+            onOpenAndroid={() => setView('android')}
+            onOpenAccount={() => setAccountOpen(true)}
+          />
+        ) : view === 'android' ? (
           <AndroidProjectView files={androidFiles} />
         ) : view === 'lobby' ? (
-          <LobbyView initialRoomCode={initialRoomCode} onOpenAccount={() => setAccountOpen(true)} />
+          <LobbyView
+            initialRoomCode={initialRoomCode}
+            initialTab={pvpStartTab}
+            onOpenAccount={() => setAccountOpen(true)}
+          />
         ) : (
           <div className="space-y-6">
             {/* Compact workspace toolbar */}

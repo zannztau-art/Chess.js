@@ -49,6 +49,7 @@ import { PromotionModal } from './PromotionModal';
 
 interface LobbyViewProps {
   initialRoomCode?: string;
+  initialTab?: LobbyTab;
   onOpenAccount: () => void;
 }
 
@@ -61,7 +62,7 @@ type RoomRightTab = 'chat' | 'scoresheet';
 type RatedFilter = 'all' | 'rated' | 'casual';
 type TimeFilter = 'all' | TimeControl;
 
-export function LobbyView({ initialRoomCode, onOpenAccount }: LobbyViewProps) {
+export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount }: LobbyViewProps) {
   const { authReady, user, profile, setLocalProfile } = useAuth();
 
   const wsRef = useRef<WebSocket | null>(null);
@@ -74,7 +75,7 @@ export function LobbyView({ initialRoomCode, onOpenAccount }: LobbyViewProps) {
   const recordedMatchesRef = useRef<Set<string>>(new Set());
 
   const [connState, setConnState] = useState<ConnectionState>('connecting');
-  const [lobbyTab, setLobbyTab] = useState<LobbyTab>('rooms');
+  const [lobbyTab, setLobbyTab] = useState<LobbyTab>(initialTab);
   const [rooms, setRooms] = useState<PublicRoomState[]>([]);
   const [activeRoom, setActiveRoom] = useState<PublicRoomState | null>(null);
   const [seat, setSeat] = useState<SeatRole | null>(null);
