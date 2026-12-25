@@ -7,6 +7,7 @@ import {
   explainInvalidCode,
   formatEvalLabel,
   getBestAiMove,
+  isHumanTurnForMode,
   pairHistoryMoves,
   resolveSmartMove,
 } from './chessLogic';
@@ -71,4 +72,12 @@ test('parseBotJson handles fenced JSON and plain text fallback', () => {
   assert.equal(plain.action, 'none');
   assert.deepEqual(plain.moves, []);
   assert.equal(plain.reply, 'Halo, silakan jalankan e4.');
+});
+
+test('isHumanTurnForMode disables human input for both sides in ai-vs-ai mode', () => {
+  assert.equal(isHumanTurnForMode('ai-vs-ai', 'w'), false);
+  assert.equal(isHumanTurnForMode('ai-vs-ai', 'b'), false);
+  assert.equal(isHumanTurnForMode('sandbox', 'w'), true);
+  assert.equal(isHumanTurnForMode('ai-black', 'w'), true);
+  assert.equal(isHumanTurnForMode('ai-black', 'b'), false);
 });

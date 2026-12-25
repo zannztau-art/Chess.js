@@ -162,7 +162,7 @@ export async function downloadAndroidProjectZip(files: AndroidSourceFile[]): Pro
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = url;
-  anchor.download = 'KlubCaturKlasik-Android-Kotlin-Compose.zip';
+  anchor.download = 'chess-js-Android-Kotlin-Compose.zip';
   document.body.appendChild(anchor);
   anchor.click();
   document.body.removeChild(anchor);

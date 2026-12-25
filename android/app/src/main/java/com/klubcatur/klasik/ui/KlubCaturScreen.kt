@@ -99,7 +99,7 @@ fun KlubCaturApp(viewModel: ChessViewModel = viewModel()) {
                     ),
                     title = {
                         Text(
-                            text = "Klub Catur Klasik",
+                            text = "chess.js",
                             style = MaterialTheme.typography.headlineSmall,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Chess, type Move, type PieceSymbol, type Square } from 'chess.js';
-import { Download, Moon, RotateCcw, Sun, Undo2, ArrowUpDown } from 'lucide-react';
+import { Download, Moon, Pause, Play, RotateCcw, Sun, Undo2, ArrowUpDown } from 'lucide-react';
 import {
   detectOpening,
   evalToPercentage,
@@ -28,8 +28,9 @@ import { CodeConsolePanel, type ConsoleEntry } from './components/CodeConsolePan
 import { ScoresheetPanel } from './components/ScoresheetPanel';
 import { PromotionModal } from './components/PromotionModal';
 import { AndroidProjectView } from './components/AndroidProjectView';
+import { LobbyView } from './components/LobbyView';
 
-type AppView = 'simulator' | 'android';
+type AppView = 'simulator' | 'lobby' | 'android';
 type RightTab = 'chat' | 'code' | 'scoresheet';
 
 const SESSION_KEY = 'klub_catur_api_cfg';
@@ -43,7 +44,15 @@ export default function App() {
 
   const androidFiles = useMemo(() => getAndroidProjectFiles(), []);
 
-  const [view, setView] = useState<AppView>('simulator');
+  const initialRoomCode = useMemo(() => {
+    try {
+      return new URLSearchParams(window.location.search).get('room') || '';
+    } catch {
+      return '';
+    }
+  }, []);
+
+  const [view, setView] = useState<AppView>(initialRoomCode ? 'lobby' : 'simulator');
   const [rightTab, setRightTab] = useState<RightTab>('chat');
   const [isDark, setIsDark] = useState(false);
 
@@ -52,6 +61,10 @@ export default function App() {
   const [flipped, setFlipped] = useState(false);
   const [gameMode, setGameMode] = useState<GameMode>('sandbox');
   const [aiDepth, setAiDepth] = useState(2);
+  const [aiWhiteDepth, setAiWhiteDepth] = useState(2);
+  const [aiBlackDepth, setAiBlackDepth] = useState(2);
+  const [aiVsAiRunning, setAiVsAiRunning] = useState(false);
+  const [aiVsAiDelayMs, setAiVsAiDelayMs] = useState(650);
   const [selectedSquare, setSelectedSquare] = useState<Square | null>(null);
   const [legalTargets, setLegalTargets] = useState<Move[]>([]);
   const [lastMove, setLastMove] = useState<{ from: Square; to: Square } | null>(null);
@@ -89,7 +102,8 @@ export default function App() {
       if (cfg.provider) setApiProvider(cfg.provider);
       if (cfg.model) {
         setApiModel(
-          cfg.provider === 'gemini' && cfg.model === 'gemini-2.5-flash'
+          cfg.provider === 'gemini' &&
+            (cfg.model === 'gemini-2.5-flash' || cfg.model === 'gemini-2.5-pro')
             ? 'gemini-3.5-flash-lite'
             : cfg.model
         );
@@ -181,6 +195,10 @@ export default function App() {
   const stateRef = useRef({
     gameMode,
     aiDepth,
+    aiWhiteDepth,
+    aiBlackDepth,
+    aiVsAiRunning,
+    aiVsAiDelayMs,
     autoChatReply,
     apiProvider,
     apiModel,
@@ -191,6 +209,10 @@ export default function App() {
   stateRef.current = {
     gameMode,
     aiDepth,
+    aiWhiteDepth,
+    aiBlackDepth,
+    aiVsAiRunning,
+    aiVsAiDelayMs,
     autoChatReply,
     apiProvider,
     apiModel,
@@ -199,21 +221,37 @@ export default function App() {
     isBusy,
   };
 
-  const runLocalAiMove = useCallback(() => {
+  const runLocalAiMove = useCallback((scheduleNextAi = false) => {
     const g = gameRef.current;
-    if (g.isGameOver()) return;
+    if (g.isGameOver()) {
+      setAiVsAiRunning(false);
+      return;
+    }
+    const turnColor = g.turn();
+    const depthToUse =
+      stateRef.current.gameMode === 'ai-vs-ai'
+        ? turnColor === 'w'
+          ? stateRef.current.aiWhiteDepth
+          : stateRef.current.aiBlackDepth
+        : stateRef.current.aiDepth;
+
     setIsAiThinking(true);
     window.setTimeout(() => {
-      const result = getBestAiMove(g.fen(), stateRef.current.aiDepth);
+      if (stateRef.current.gameMode === 'ai-vs-ai' && scheduleNextAi && !stateRef.current.aiVsAiRunning) {
+        setIsAiThinking(false);
+        return;
+      }
+      const result = getBestAiMove(g.fen(), depthToUse);
       setIsAiThinking(false);
       if (!result) {
+        setAiVsAiRunning(false);
         bump();
         return;
       }
       const mv = g.move(result.move);
       const side = mv.color === 'w' ? 'Putih' : 'Hitam';
       const capNote = mv.captured ? ` dan memakan ${PIECE_NAMES[mv.captured]}` : '';
-      logConsole(`Mesin lokal (${side}) memilih kode: ${mv.san}${capNote}.`, 'ai');
+      logConsole(`Mesin lokal (${side}, Depth ${depthToUse}) memilih kode: ${mv.san}${capNote}.`, 'ai');
 
       const token = nextIdRef.current++;
       setSelectedSquare(null);
@@ -226,18 +264,54 @@ export default function App() {
         setIsAnimating(false);
         setActiveAnim(null);
         bump();
+        if (g.isGameOver()) {
+          setAiVsAiRunning(false);
+          return;
+        }
+        if (
+          stateRef.current.gameMode === 'ai-vs-ai' &&
+          stateRef.current.aiVsAiRunning
+        ) {
+          if (aiTimerRef.current) window.clearTimeout(aiTimerRef.current);
+          aiTimerRef.current = window.setTimeout(
+            () => runLocalAiMove(true),
+            stateRef.current.aiVsAiDelayMs
+          );
+        }
       }, 260);
     }, 60);
   }, [bump, logConsole]);
 
   const maybeTriggerAiTurn = useCallback(() => {
     const g = gameRef.current;
-    if (g.isGameOver()) return;
+    if (g.isGameOver()) {
+      setAiVsAiRunning(false);
+      return;
+    }
+    if (stateRef.current.gameMode === 'ai-vs-ai') {
+      if (!stateRef.current.aiVsAiRunning) return;
+      if (aiTimerRef.current) window.clearTimeout(aiTimerRef.current);
+      aiTimerRef.current = window.setTimeout(
+        () => runLocalAiMove(true),
+        stateRef.current.aiVsAiDelayMs
+      );
+      return;
+    }
     if (!isHumanTurnForMode(stateRef.current.gameMode, g.turn())) {
       if (aiTimerRef.current) window.clearTimeout(aiTimerRef.current);
-      aiTimerRef.current = window.setTimeout(() => runLocalAiMove(), 200);
+      aiTimerRef.current = window.setTimeout(() => runLocalAiMove(false), 200);
     }
   }, [runLocalAiMove]);
+
+  useEffect(() => {
+    if (gameMode === 'ai-vs-ai' && aiVsAiRunning && !isGameOver && !isAnimating && !isAiThinking) {
+      if (aiTimerRef.current) window.clearTimeout(aiTimerRef.current);
+      aiTimerRef.current = window.setTimeout(() => runLocalAiMove(true), 120);
+    }
+    if ((!aiVsAiRunning || gameMode !== 'ai-vs-ai') && aiTimerRef.current) {
+      window.clearTimeout(aiTimerRef.current);
+    }
+  }, [gameMode, aiVsAiRunning, isGameOver, isAnimating, isAiThinking, runLocalAiMove]);
 
   const sendChatToApi = useCallback(
     async (userMessage: string, isAutoTurn = false) => {
@@ -497,6 +571,7 @@ export default function App() {
   const handleReset = () => {
     if (aiTimerRef.current) window.clearTimeout(aiTimerRef.current);
     chatAbortRef.current?.abort();
+    setAiVsAiRunning(false);
     gameRef.current.reset();
     setSelectedSquare(null);
     setLegalTargets([]);
@@ -507,7 +582,9 @@ export default function App() {
     setIsAiThinking(false);
     bump();
     logConsole('Papan dikembalikan ke posisi awal.', 'info');
-    maybeTriggerAiTurn();
+    if (stateRef.current.gameMode !== 'ai-vs-ai') {
+      maybeTriggerAiTurn();
+    }
   };
 
   const handleUndo = () => {
@@ -565,7 +642,7 @@ export default function App() {
       return;
     }
     if (['ai', 'ai jalan', 'auto', 'bot'].includes(lower)) {
-      runLocalAiMove();
+      runLocalAiMove(false);
       return;
     }
     if (['undo', 'batal', 'mundur'].includes(lower)) {
@@ -635,10 +712,10 @@ export default function App() {
             onClick={() => setView('simulator')}
             className="font-display shrink-0 whitespace-nowrap text-[15px] font-bold tracking-tight text-[var(--ink-main)] sm:text-xl"
           >
-            Klub Catur Klasik
+            chess.js
           </button>
 
-          <nav className="flex items-center gap-3 text-xs font-medium sm:gap-6 sm:text-sm" aria-label="Navigasi utama">
+          <nav className="flex items-center gap-2.5 text-xs font-medium sm:gap-6 sm:text-sm" aria-label="Navigasi utama">
             <button
               type="button"
               onClick={() => setView('simulator')}
@@ -648,7 +725,20 @@ export default function App() {
                   : 'border-transparent text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
               }`}
             >
-              Simulator
+              <span className="hidden sm:inline">Simulator</span>
+              <span className="sm:hidden">Sim</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setView('lobby')}
+              className={`shrink-0 whitespace-nowrap border-b-2 py-1 transition-colors ${
+                view === 'lobby'
+                  ? 'border-[var(--accent)] font-semibold text-[var(--ink-main)]'
+                  : 'border-transparent text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
+              }`}
+            >
+              <span className="hidden sm:inline">Lobby PvP</span>
+              <span className="sm:hidden">Lobby</span>
             </button>
             <button
               type="button"
@@ -681,6 +771,8 @@ export default function App() {
       <main className="mx-auto max-w-[1220px] px-4 py-6 sm:px-6 sm:py-8">
         {view === 'android' ? (
           <AndroidProjectView files={androidFiles} />
+        ) : view === 'lobby' ? (
+          <LobbyView initialRoomCode={initialRoomCode} />
         ) : (
           <div className="space-y-6">
             {/* Compact workspace toolbar */}
@@ -699,37 +791,44 @@ export default function App() {
                   <span className="text-[11px] font-semibold text-[var(--ink-muted)]">Mode</span>
                   <select
                     value={gameMode}
-                    disabled={isBusy}
+                    disabled={isAnimating}
                     onChange={(e) => {
                       const nextMode = e.target.value as GameMode;
+                      if (aiTimerRef.current) window.clearTimeout(aiTimerRef.current);
                       setGameMode(nextMode);
-                      window.setTimeout(() => {
-                        if (!isHumanTurnForMode(nextMode, gameRef.current.turn())) {
-                          runLocalAiMove();
-                        }
-                      }, 120);
+                      setAiVsAiRunning(false);
+                      if (nextMode === 'ai-black' || nextMode === 'ai-white') {
+                        window.setTimeout(() => {
+                          if (!isHumanTurnForMode(nextMode, gameRef.current.turn())) {
+                            runLocalAiMove(false);
+                          }
+                        }, 120);
+                      }
                     }}
                     className="min-h-[40px] rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--ink-main)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)] disabled:opacity-50"
                   >
                     <option value="sandbox">Simulasi Bebas</option>
                     <option value="ai-black">Lawan Mesin (Putih)</option>
                     <option value="ai-white">Lawan Mesin (Hitam)</option>
+                    <option value="ai-vs-ai">AI vs AI</option>
                   </select>
                 </label>
 
-                <label className="flex flex-col gap-1">
-                  <span className="text-[11px] font-semibold text-[var(--ink-muted)]">Depth</span>
-                  <select
-                    value={aiDepth}
-                    disabled={isBusy}
-                    onChange={(e) => setAiDepth(Number(e.target.value))}
-                    className="min-h-[40px] rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--ink-main)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)] disabled:opacity-50"
-                  >
-                    <option value={1}>Depth 1</option>
-                    <option value={2}>Depth 2</option>
-                    <option value={3}>Depth 3</option>
-                  </select>
-                </label>
+                {gameMode !== 'ai-vs-ai' && (
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[11px] font-semibold text-[var(--ink-muted)]">Depth</span>
+                    <select
+                      value={aiDepth}
+                      disabled={isBusy}
+                      onChange={(e) => setAiDepth(Number(e.target.value))}
+                      className="min-h-[40px] rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--ink-main)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)] disabled:opacity-50"
+                    >
+                      <option value={1}>Depth 1</option>
+                      <option value={2}>Depth 2</option>
+                      <option value={3}>Depth 3</option>
+                    </select>
+                  </label>
+                )}
 
                 <button
                   type="button"
@@ -771,6 +870,82 @@ export default function App() {
                 </button>
               </div>
             </div>
+
+            {gameMode === 'ai-vs-ai' && (
+              <div className="flex flex-wrap items-end justify-between gap-3 rounded-xl border border-[var(--border)] bg-[var(--bg-surface)] px-4 py-3">
+                <div className="flex flex-wrap items-end gap-3">
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[11px] font-semibold text-[var(--ink-muted)]">
+                      AI Putih
+                    </span>
+                    <select
+                      value={aiWhiteDepth}
+                      onChange={(e) => setAiWhiteDepth(Number(e.target.value))}
+                      className="min-h-[38px] rounded-lg border border-[var(--border)] bg-[var(--bg-page)] px-2.5 text-xs font-medium text-[var(--ink-main)]"
+                    >
+                      <option value={1}>Depth 1</option>
+                      <option value={2}>Depth 2</option>
+                      <option value={3}>Depth 3</option>
+                    </select>
+                  </label>
+
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[11px] font-semibold text-[var(--ink-muted)]">
+                      AI Hitam
+                    </span>
+                    <select
+                      value={aiBlackDepth}
+                      onChange={(e) => setAiBlackDepth(Number(e.target.value))}
+                      className="min-h-[38px] rounded-lg border border-[var(--border)] bg-[var(--bg-page)] px-2.5 text-xs font-medium text-[var(--ink-main)]"
+                    >
+                      <option value={1}>Depth 1</option>
+                      <option value={2}>Depth 2</option>
+                      <option value={3}>Depth 3</option>
+                    </select>
+                  </label>
+
+                  <label className="flex flex-col gap-1">
+                    <span className="text-[11px] font-semibold text-[var(--ink-muted)]">
+                      Kecepatan
+                    </span>
+                    <select
+                      value={aiVsAiDelayMs}
+                      onChange={(e) => setAiVsAiDelayMs(Number(e.target.value))}
+                      className="min-h-[38px] rounded-lg border border-[var(--border)] bg-[var(--bg-page)] px-2.5 text-xs font-medium text-[var(--ink-main)]"
+                    >
+                      <option value={1200}>Lambat (1.2d)</option>
+                      <option value={650}>Normal (0.65d)</option>
+                      <option value={250}>Cepat (0.25d)</option>
+                    </select>
+                  </label>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={isGameOver}
+                    onClick={() => setAiVsAiRunning((r) => !r)}
+                    className={`inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-lg px-4 text-xs font-semibold transition-colors disabled:opacity-50 ${
+                      aiVsAiRunning
+                        ? 'border border-[var(--err)] bg-[var(--bg-surface)] text-[var(--err)] hover:bg-[var(--err-soft)]'
+                        : 'bg-[var(--accent)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]'
+                    }`}
+                  >
+                    {aiVsAiRunning ? (
+                      <>
+                        <Pause className="h-3.5 w-3.5" aria-hidden="true" />
+                        Jeda Duel AI
+                      </>
+                    ) : (
+                      <>
+                        <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                        Mulai Duel AI
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* 2-column workspace */}
             <div className="grid grid-cols-1 items-start gap-7 lg:grid-cols-[minmax(0,532px)_minmax(0,1fr)]">
@@ -885,7 +1060,7 @@ export default function App() {
                       isBusy={isBusy}
                       onExecuteCode={handleCodeInput}
                       onHint={handleHint}
-                      onAiMove={runLocalAiMove}
+                      onAiMove={() => runLocalAiMove(false)}
                       onDemoCaroKann={handleDemoCaroKann}
                     />
                   )}
@@ -908,7 +1083,7 @@ export default function App() {
 
       <footer className="mt-10 border-t border-[var(--border)] bg-[var(--bg-surface)]">
         <div className="mx-auto flex max-w-[1220px] flex-wrap items-center justify-between gap-2 px-4 py-4 text-xs text-[var(--ink-muted)] sm:px-6">
-          <span>Klub Catur Klasik · Web Simulator &amp; Proyek Android Kotlin + Jetpack Compose</span>
+          <span>chess.js · Web Simulator &amp; Proyek Android Kotlin + Jetpack Compose</span>
           <button
             type="button"
             onClick={() => setView('android')}

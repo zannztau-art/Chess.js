@@ -124,14 +124,14 @@ export function mapGeminiError(err: unknown): { status: number; message: string 
   if (rawStatus === 404 || /NOT_FOUND|no longer available/i.test(rawMsg)) {
     return {
       status: 404,
-      message: `Model Gemini tidak ditemukan atau sudah tidak tersedia. Gunakan ${DEFAULT_GEMINI_MODEL} atau gemini-helium.`,
+      message: `Model Gemini tidak ditemukan atau sudah tidak tersedia. Gunakan ${DEFAULT_GEMINI_MODEL}, gemini-helium, atau gemini-4-hydrogen.`,
     };
   }
 
   if (rawStatus === 503 || /UNAVAILABLE|high demand/i.test(rawMsg)) {
     return {
       status: 503,
-      message: `Model Gemini sedang padat sementara waktu. Coba lagi sebentar atau pilih ${DEFAULT_GEMINI_MODEL}.`,
+      message: `Model Gemini sedang padat sementara waktu. Coba lagi sebentar atau pilih ${DEFAULT_GEMINI_MODEL} / gemini-helium.`,
     };
   }
 

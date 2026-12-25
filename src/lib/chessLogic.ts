@@ -1,6 +1,6 @@
 import { Chess, type Color, type Move, type PieceSymbol, type Square } from 'chess.js';
 
-export type GameMode = 'sandbox' | 'ai-black' | 'ai-white';
+export type GameMode = 'sandbox' | 'ai-black' | 'ai-white' | 'ai-vs-ai';
 
 export const PIECE_NAMES: Record<PieceSymbol, string> = {
   p: 'Pion',
@@ -254,6 +254,7 @@ export function isHumanTurnForMode(mode: GameMode, turn: Color): boolean {
   if (mode === 'sandbox') return true;
   if (mode === 'ai-black') return turn === 'w';
   if (mode === 'ai-white') return turn === 'b';
+  if (mode === 'ai-vs-ai') return false;
   return true;
 }
 

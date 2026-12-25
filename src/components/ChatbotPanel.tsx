@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, Eye, EyeOff, Send, Square, Trash2 } from 'lucide-react';
-import { MODEL_PRESETS, PROVIDERS, type ApiProvider } from '../lib/chatbotApi';
+import { MODEL_OPTIONS_BY_PROVIDER, PROVIDERS, type ApiProvider } from '../lib/chatbotApi';
+
+const CUSTOM_MODEL_VALUE = '__custom__';
 
 export interface UiChatMessage {
   id: number;
@@ -72,7 +74,12 @@ export function ChatbotPanel({
 }: ChatbotPanelProps) {
   const [input, setInput] = useState('');
   const [showKey, setShowKey] = useState(false);
+  const [customModelMode, setCustomModelMode] = useState(false);
   const logRef = useRef<HTMLDivElement>(null);
+
+  const modelOptions = MODEL_OPTIONS_BY_PROVIDER[provider];
+  const isPresetModel = modelOptions.some((opt) => opt.id === model);
+  const showCustomModelInput = customModelMode || (model.length > 0 && !isPresetModel);
 
   useEffect(() => {
     if (logRef.current) {
@@ -127,7 +134,10 @@ export function ChatbotPanel({
               <span className="text-xs font-semibold text-[var(--ink-muted)]">Penyedia API</span>
               <select
                 value={provider}
-                onChange={(e) => onProviderChange(e.target.value as ApiProvider)}
+                onChange={(e) => {
+                  setCustomModelMode(false);
+                  onProviderChange(e.target.value as ApiProvider);
+                }}
                 className="min-h-[44px] rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-3 text-sm text-[var(--ink-main)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
               >
                 {PROVIDERS.map((p) => (
@@ -139,21 +149,41 @@ export function ChatbotPanel({
             </label>
 
             <label className="flex flex-col gap-1">
-              <span className="text-xs font-semibold text-[var(--ink-muted)]">Nama Model</span>
-              <input
-                type="text"
-                list="chess-model-presets"
-                value={model}
-                onChange={(e) => onModelChange(e.target.value)}
-                placeholder="Contoh: gemini-3.5-flash-lite"
-                className="min-h-[44px] rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-3 font-mono text-sm text-[var(--ink-main)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
-              />
-              <datalist id="chess-model-presets">
-                {MODEL_PRESETS.map((m) => (
-                  <option key={m} value={m} />
+              <span className="text-xs font-semibold text-[var(--ink-muted)]">Model AI</span>
+              <select
+                value={showCustomModelInput ? CUSTOM_MODEL_VALUE : model}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val === CUSTOM_MODEL_VALUE) {
+                    setCustomModelMode(true);
+                  } else {
+                    setCustomModelMode(false);
+                    onModelChange(val);
+                  }
+                }}
+                className="min-h-[44px] rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-3 text-sm text-[var(--ink-main)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
+              >
+                {modelOptions.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.label}
+                  </option>
                 ))}
-              </datalist>
+                <option value={CUSTOM_MODEL_VALUE}>Model kustom (ketik manual)...</option>
+              </select>
             </label>
+
+            {showCustomModelInput && (
+              <label className="flex flex-col gap-1 sm:col-span-2">
+                <span className="text-xs font-semibold text-[var(--ink-muted)]">Nama Model Kustom</span>
+                <input
+                  type="text"
+                  value={model}
+                  onChange={(e) => onModelChange(e.target.value)}
+                  placeholder={`Contoh: ${modelOptions[0]?.id ?? 'gemini-3.5-flash-lite'}`}
+                  className="min-h-[44px] rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-3 font-mono text-sm text-[var(--ink-main)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
+                />
+              </label>
+            )}
 
             {provider === 'custom' && (
               <label className="flex flex-col gap-1 sm:col-span-2">
@@ -170,10 +200,10 @@ export function ChatbotPanel({
               </label>
             )}
 
-            {provider !== 'gemini' && (
+            {provider !== 'gemini' ? (
               <div className="flex flex-col gap-1 sm:col-span-2">
                 <label htmlFor="byok-api-key" className="text-xs font-semibold text-[var(--ink-muted)]">
-                  API Key
+                  API Key ({provider === 'openai' ? 'OpenAI' : provider === 'claude' ? 'Claude' : 'Opsional untuk Custom'})
                 </label>
                 <div className="flex gap-2">
                   <input
@@ -181,7 +211,13 @@ export function ChatbotPanel({
                     type={showKey ? 'text' : 'password'}
                     value={apiKey}
                     onChange={(e) => onKeyChange(e.target.value)}
-                    placeholder="Tempel API Key GPT / Claude di sini"
+                    placeholder={
+                      provider === 'openai'
+                        ? 'Tempel API Key OpenAI (sk-...)'
+                        : provider === 'claude'
+                          ? 'Tempel API Key Anthropic (sk-ant-...)'
+                          : 'Tempel API Key jika endpoint membutuhkannya'
+                    }
                     autoComplete="off"
                     className="min-h-[44px] flex-1 min-w-0 rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-3 text-sm text-[var(--ink-main)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
                   />
@@ -195,6 +231,27 @@ export function ChatbotPanel({
                     {showKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                   </button>
                 </div>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-3 py-2.5 sm:col-span-2">
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-[var(--ink-main)]">
+                    Koneksi API Gemini aktif lewat server
+                  </div>
+                  <p className="text-[11px] leading-snug text-[var(--ink-muted)]">
+                    Siap dipakai langsung. Untuk memasukkan API Key pribadi, pilih OpenAI, Claude, atau Custom.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCustomModelMode(false);
+                    onProviderChange('openai');
+                  }}
+                  className="inline-flex min-h-[36px] shrink-0 items-center whitespace-nowrap rounded-lg border border-[var(--border-strong)] bg-[var(--bg-inset)] px-2.5 text-xs font-semibold text-[var(--ink-main)] hover:bg-[var(--bg-page)]"
+                >
+                  Pakai API Key Sendiri
+                </button>
               </div>
             )}
 

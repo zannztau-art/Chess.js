@@ -17,17 +17,41 @@ export const PROVIDERS: ProviderMeta[] = [
   },
 ];
 
-export const MODEL_PRESETS = [
-  'gpt-5-mini',
-  'gpt-4.1-mini',
-  'gemini-3.5-flash-lite',
-  'gemini-helium',
-  'gemini-2.5-pro',
-  'claude-haiku-4-5',
-  'claude-sonnet-4-5',
-  'llama-3.3-70b-versatile',
-  'deepseek-chat',
-];
+export interface ModelOption {
+  id: string;
+  label: string;
+}
+
+export const MODEL_OPTIONS_BY_PROVIDER: Record<ApiProvider, ModelOption[]> = {
+  gemini: [
+    { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash Lite' },
+    { id: 'gemini-helium', label: 'Gemini Helium (Flash)' },
+    { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen' },
+  ],
+  openai: [
+    { id: 'gpt-4.1-mini', label: 'GPT-4.1 Mini' },
+    { id: 'gpt-4.1', label: 'GPT-4.1' },
+    { id: 'gpt-5-mini', label: 'GPT-5 Mini' },
+    { id: 'gpt-5', label: 'GPT-5' },
+    { id: 'o4-mini', label: 'o4-mini' },
+  ],
+  claude: [
+    { id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5' },
+    { id: 'claude-sonnet-4-5', label: 'Claude Sonnet 4.5' },
+    { id: 'claude-opus-4-5', label: 'Claude Opus 4.5' },
+  ],
+  custom: [
+    { id: 'llama-3.3-70b-versatile', label: 'Llama 3.3 70B (Groq)' },
+    { id: 'deepseek-chat', label: 'DeepSeek Chat (V3)' },
+    { id: 'deepseek-reasoner', label: 'DeepSeek Reasoner (R1)' },
+    { id: 'qwen/qwen3-32b', label: 'Qwen 3 32B' },
+    { id: 'llama3.2', label: 'Llama 3.2 (Ollama)' },
+  ],
+};
+
+export const MODEL_PRESETS: string[] = Object.values(MODEL_OPTIONS_BY_PROVIDER)
+  .flat()
+  .map((option) => option.id);
 
 export interface BotParsedResponse {
   action: 'none' | 'reset' | 'undo';
@@ -48,7 +72,7 @@ export function buildChessSystemPrompt(params: {
   legalMoves: string[];
 }): string {
   return [
-    'Kamu adalah asisten pelatih dan lawan catur interaktif di aplikasi Klub Catur Klasik.',
+    'Kamu adalah asisten pelatih dan lawan catur interaktif di aplikasi chess.js.',
     'Gunakan Bahasa Indonesia yang jelas, ramah, ringkas, dan JANGAN gunakan karakter em dash.',
     '',
     'KONDISI PAPAN SAAT INI:',
