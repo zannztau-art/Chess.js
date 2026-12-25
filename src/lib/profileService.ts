@@ -26,6 +26,40 @@ import {
   type TimeControl,
 } from './elo';
 
+export type AvatarPresetId = 'none' | 'king' | 'queen' | 'rook' | 'bishop' | 'knight' | 'pawn' | 'denia';
+export type PlaystyleTag = 'balanced' | 'aggressive' | 'positional' | 'tactical' | 'solid' | 'curious';
+export type AccentThemeId = 'club-green' | 'classic-amber' | 'strategy-blue' | 'boss-crimson' | 'slate-mono';
+
+export const AVATAR_PRESETS: Array<{ id: AvatarPresetId; glyph: string }> = [
+  { id: 'none', glyph: '' },
+  { id: 'king', glyph: '♚' },
+  { id: 'queen', glyph: '♛' },
+  { id: 'rook', glyph: '♜' },
+  { id: 'bishop', glyph: '♝' },
+  { id: 'knight', glyph: '♞' },
+  { id: 'pawn', glyph: '♟' },
+  { id: 'denia', glyph: '✦' },
+];
+
+export const PLAYSTYLE_TAGS: PlaystyleTag[] = [
+  'balanced',
+  'aggressive',
+  'positional',
+  'tactical',
+  'solid',
+  'curious',
+];
+
+export const ACCENT_THEMES: Array<{ id: AccentThemeId; swatch: string }> = [
+  { id: 'club-green', swatch: '#1f5438' },
+  { id: 'classic-amber', swatch: '#9a5407' },
+  { id: 'strategy-blue', swatch: '#1d4e89' },
+  { id: 'boss-crimson', swatch: '#8b1e2d' },
+  { id: 'slate-mono', swatch: '#374151' },
+];
+
+export const MAX_BIO_LEN = 120;
+
 export interface PlayerProfile {
   uid: string;
   displayName: string;
@@ -37,6 +71,15 @@ export interface PlayerProfile {
   losses: number;
   draws: number;
   rankTier: RankTier;
+  bio: string;
+  avatarId: AvatarPresetId;
+  playstyleTag: PlaystyleTag;
+  accentTheme: AccentThemeId;
+  bulletElo: number;
+  blitzElo: number;
+  rapidElo: number;
+  currentStreak: number;
+  bestStreak: number;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }
@@ -103,9 +146,31 @@ function detectAuthProvider(user: User): 'google' | 'password' {
   return isGoogle ? 'google' : 'password';
 }
 
+export function sanitizeBio(raw: string | null | undefined): string {
+  return (raw || '').replace(/\r\n/g, '\n').trim().slice(0, MAX_BIO_LEN);
+}
+
+export function sanitizeAvatarId(raw: unknown): AvatarPresetId {
+  return AVATAR_PRESETS.some((a) => a.id === raw) ? (raw as AvatarPresetId) : 'none';
+}
+
+export function sanitizePlaystyleTag(raw: unknown): PlaystyleTag {
+  return PLAYSTYLE_TAGS.includes(raw as PlaystyleTag) ? (raw as PlaystyleTag) : 'balanced';
+}
+
+export function sanitizeAccentTheme(raw: unknown): AccentThemeId {
+  return ACCENT_THEMES.some((a) => a.id === raw) ? (raw as AccentThemeId) : 'club-green';
+}
+
+export function getAvatarGlyph(avatarId: AvatarPresetId): string {
+  return AVATAR_PRESETS.find((a) => a.id === avatarId)?.glyph || '';
+}
+
 function parsePlayerDoc(data: Record<string, unknown>, fallbackId: string): PlayerProfile {
   const elo = clampElo(Number(data.elo ?? INITIAL_ELO));
   const peakRaw = Number(data.peakElo ?? elo);
+  const currentStreak = Math.max(0, Math.min(10000, Math.floor(Number(data.currentStreak ?? 0))));
+  const bestStreakRaw = Math.max(0, Math.min(10000, Math.floor(Number(data.bestStreak ?? currentStreak))));
   return {
     uid: typeof data.uid === 'string' ? data.uid : fallbackId,
     displayName: sanitizeDisplayName(typeof data.displayName === 'string' ? data.displayName : 'Pemain'),
@@ -117,6 +182,15 @@ function parsePlayerDoc(data: Record<string, unknown>, fallbackId: string): Play
     losses: Math.max(0, Math.floor(Number(data.losses ?? 0))),
     draws: Math.max(0, Math.floor(Number(data.draws ?? 0))),
     rankTier: getRankTier(elo),
+    bio: sanitizeBio(typeof data.bio === 'string' ? data.bio : ''),
+    avatarId: sanitizeAvatarId(data.avatarId),
+    playstyleTag: sanitizePlaystyleTag(data.playstyleTag),
+    accentTheme: sanitizeAccentTheme(data.accentTheme),
+    bulletElo: clampElo(Number(data.bulletElo ?? elo)),
+    blitzElo: clampElo(Number(data.blitzElo ?? elo)),
+    rapidElo: clampElo(Number(data.rapidElo ?? elo)),
+    currentStreak,
+    bestStreak: Math.max(currentStreak, bestStreakRaw),
     createdAt: (data.createdAt as Timestamp | null) ?? null,
     updatedAt: (data.updatedAt as Timestamp | null) ?? null,
   };
@@ -134,6 +208,15 @@ export function buildGuestFallbackProfile(user: User): PlayerProfile {
     losses: 0,
     draws: 0,
     rankTier: getRankTier(INITIAL_ELO),
+    bio: '',
+    avatarId: 'none',
+    playstyleTag: 'balanced',
+    accentTheme: 'club-green',
+    bulletElo: INITIAL_ELO,
+    blitzElo: INITIAL_ELO,
+    rapidElo: INITIAL_ELO,
+    currentStreak: 0,
+    bestStreak: 0,
     createdAt: null,
     updatedAt: null,
   };
@@ -192,6 +275,15 @@ export async function ensurePlayerProfile(user: User): Promise<PlayerProfile> {
       losses: 0,
       draws: 0,
       rankTier: getRankTier(INITIAL_ELO),
+      bio: '',
+      avatarId: 'none',
+      playstyleTag: 'balanced',
+      accentTheme: 'club-green',
+      bulletElo: INITIAL_ELO,
+      blitzElo: INITIAL_ELO,
+      rapidElo: INITIAL_ELO,
+      currentStreak: 0,
+      bestStreak: 0,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -212,19 +304,32 @@ export async function ensurePlayerProfile(user: User): Promise<PlayerProfile> {
   return buildGuestFallbackProfile(user);
 }
 
+export interface ProfileCustomizationUpdate {
+  displayName: string;
+  photoURL?: string;
+  bio?: string;
+  avatarId?: AvatarPresetId;
+  playstyleTag?: PlaystyleTag;
+  accentTheme?: AccentThemeId;
+}
+
 export async function updatePlayerProfileInfo(
   uid: string,
-  updates: { displayName: string; photoURL?: string }
+  updates: ProfileCustomizationUpdate
 ): Promise<void> {
   const path = `players/${uid}`;
-  const displayName = sanitizeDisplayName(updates.displayName);
-  const photoURL = sanitizePhotoUrl(updates.photoURL);
+  const payload: Record<string, unknown> = {
+    displayName: sanitizeDisplayName(updates.displayName),
+    photoURL: sanitizePhotoUrl(updates.photoURL),
+    updatedAt: serverTimestamp(),
+  };
+  if (updates.bio !== undefined) payload.bio = sanitizeBio(updates.bio);
+  if (updates.avatarId !== undefined) payload.avatarId = sanitizeAvatarId(updates.avatarId);
+  if (updates.playstyleTag !== undefined) payload.playstyleTag = sanitizePlaystyleTag(updates.playstyleTag);
+  if (updates.accentTheme !== undefined) payload.accentTheme = sanitizeAccentTheme(updates.accentTheme);
+
   try {
-    await updateDoc(doc(db, 'players', uid), {
-      displayName,
-      photoURL,
-      updatedAt: serverTimestamp(),
-    });
+    await updateDoc(doc(db, 'players', uid), payload);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
   }
@@ -419,16 +524,34 @@ export async function recordMatchOutcome(params: {
   const nextDraws = currentProfile.draws + (params.result === 'draw' ? 1 : 0);
   const nextPeak = Math.max(currentProfile.peakElo, eloAfter);
   const nextTier = getRankTier(eloAfter);
+  const nextCurrentStreak = params.result === 'win' ? currentProfile.currentStreak + 1 : 0;
+  const nextBestStreak = Math.max(currentProfile.bestStreak, nextCurrentStreak);
+
+  let nextBulletElo = currentProfile.bulletElo;
+  let nextBlitzElo = currentProfile.blitzElo;
+  let nextRapidElo = currentProfile.rapidElo;
+  if (safeTimeControl === 'bullet') {
+    nextBulletElo = clampElo(currentProfile.bulletElo + eloDelta);
+  } else if (safeTimeControl === 'blitz') {
+    nextBlitzElo = clampElo(currentProfile.blitzElo + eloDelta);
+  } else {
+    nextRapidElo = clampElo(currentProfile.rapidElo + eloDelta);
+  }
 
   try {
     const batch = writeBatch(db);
     batch.update(playerRef, {
       elo: eloAfter,
       peakElo: nextPeak,
+      bulletElo: nextBulletElo,
+      blitzElo: nextBlitzElo,
+      rapidElo: nextRapidElo,
       gamesPlayed: nextGames,
       wins: nextWins,
       losses: nextLosses,
       draws: nextDraws,
+      currentStreak: nextCurrentStreak,
+      bestStreak: nextBestStreak,
       rankTier: nextTier,
       updatedAt: serverTimestamp(),
     });
@@ -445,10 +568,15 @@ export async function recordMatchOutcome(params: {
       ...currentProfile,
       elo: eloAfter,
       peakElo: nextPeak,
+      bulletElo: nextBulletElo,
+      blitzElo: nextBlitzElo,
+      rapidElo: nextRapidElo,
       gamesPlayed: nextGames,
       wins: nextWins,
       losses: nextLosses,
       draws: nextDraws,
+      currentStreak: nextCurrentStreak,
+      bestStreak: nextBestStreak,
       rankTier: nextTier,
     },
   };

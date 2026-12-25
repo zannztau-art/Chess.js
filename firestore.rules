@@ -52,6 +52,39 @@ service cloud.firestore {
       return url is string && url.size() <= 500 && (url == '' || url.matches('^https://.*'));
     }
 
+    function isValidAvatarId(avatarId) {
+      return avatarId in ['none', 'king', 'queen', 'rook', 'bishop', 'knight', 'pawn', 'denia'];
+    }
+
+    function isValidPlaystyleTag(tag) {
+      return tag in ['balanced', 'aggressive', 'positional', 'tactical', 'solid', 'curious'];
+    }
+
+    function isValidAccentTheme(theme) {
+      return theme in ['club-green', 'classic-amber', 'strategy-blue', 'boss-crimson', 'slate-mono'];
+    }
+
+    function isValidEloValue(val) {
+      return val is int && val >= 100 && val <= 3500;
+    }
+
+    function isValidStreakValue(val) {
+      return val is int && val >= 0 && val <= 10000;
+    }
+
+    function isValidOptionalProfileFields(data) {
+      return (!('bio' in data) || (data.bio is string && data.bio.size() <= 120))
+        && (!('avatarId' in data) || isValidAvatarId(data.avatarId))
+        && (!('playstyleTag' in data) || isValidPlaystyleTag(data.playstyleTag))
+        && (!('accentTheme' in data) || isValidAccentTheme(data.accentTheme))
+        && (!('bulletElo' in data) || isValidEloValue(data.bulletElo))
+        && (!('blitzElo' in data) || isValidEloValue(data.blitzElo))
+        && (!('rapidElo' in data) || isValidEloValue(data.rapidElo))
+        && (!('currentStreak' in data) || isValidStreakValue(data.currentStreak))
+        && (!('bestStreak' in data) || isValidStreakValue(data.bestStreak))
+        && (!('currentStreak' in data && 'bestStreak' in data) || data.bestStreak >= data.currentStreak);
+    }
+
     function isValidPlayerProfile(data) {
       return data.uid is string
         && isValidId(data.uid)
@@ -61,9 +94,7 @@ service cloud.firestore {
         && data.displayName.size() <= 40
         && data.displayName.matches('.*\\S.*')
         && isValidPhotoUrl(data.photoURL)
-        && data.elo is int
-        && data.elo >= 100
-        && data.elo <= 3500
+        && isValidEloValue(data.elo)
         && data.peakElo is int
         && data.peakElo >= data.elo
         && data.peakElo <= 3500
@@ -78,6 +109,7 @@ service cloud.firestore {
         && (data.wins + data.losses + data.draws) == data.gamesPlayed
         && isValidRankTier(data.rankTier)
         && data.rankTier == expectedRankTier(data.elo)
+        && isValidOptionalProfileFields(data)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -116,19 +148,13 @@ service cloud.firestore {
         && data.resultText.size() >= 1
         && data.resultText.size() <= 120
         && data.rated is bool
-        && data.eloBefore is int
-        && data.eloBefore >= 100
-        && data.eloBefore <= 3500
-        && data.eloAfter is int
-        && data.eloAfter >= 100
-        && data.eloAfter <= 3500
+        && isValidEloValue(data.eloBefore)
+        && isValidEloValue(data.eloAfter)
         && data.eloDelta is int
         && data.eloDelta == (data.eloAfter - data.eloBefore)
         && data.eloDelta >= -40
         && data.eloDelta <= 40
-        && data.opponentElo is int
-        && data.opponentElo >= 100
-        && data.opponentElo <= 3500
+        && isValidEloValue(data.opponentElo)
         && isValidTimeControl(data.timeControl)
         && data.pgn is string
         && data.pgn.size() <= 8000
@@ -139,12 +165,30 @@ service cloud.firestore {
     }
 
     function isProfileInfoUpdate() {
-      return incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'updatedAt']);
+      return incoming().diff(existing()).affectedKeys().hasOnly([
+        'displayName', 'photoURL', 'bio', 'avatarId', 'playstyleTag', 'accentTheme', 'updatedAt'
+      ]);
+    }
+
+    function isValidCategoryEloTransition(fieldName) {
+      let baseElo = (fieldName in existing()) ? existing()[fieldName] : existing().elo;
+      return !(fieldName in incoming())
+        || (incoming()[fieldName] >= baseElo - 40 && incoming()[fieldName] <= baseElo + 40);
+    }
+
+    function isValidStreakTransition() {
+      let prevCurrent = ('currentStreak' in existing()) ? existing().currentStreak : 0;
+      let prevBest = ('bestStreak' in existing()) ? existing().bestStreak : 0;
+      let expectedCurrent = (incoming().wins == existing().wins + 1) ? (prevCurrent + 1) : 0;
+      let expectedBest = (expectedCurrent > prevBest) ? expectedCurrent : prevBest;
+      return (!('currentStreak' in incoming()) || incoming().currentStreak == expectedCurrent)
+        && (!('bestStreak' in incoming()) || incoming().bestStreak == expectedBest);
     }
 
     function isRatedMatchStatUpdate() {
       return incoming().diff(existing()).affectedKeys().hasOnly([
-          'elo', 'peakElo', 'gamesPlayed', 'wins', 'losses', 'draws', 'rankTier', 'updatedAt'
+          'elo', 'peakElo', 'bulletElo', 'blitzElo', 'rapidElo',
+          'gamesPlayed', 'wins', 'losses', 'draws', 'currentStreak', 'bestStreak', 'rankTier', 'updatedAt'
         ])
         && incoming().gamesPlayed == existing().gamesPlayed + 1
         && incoming().wins >= existing().wins
@@ -155,7 +199,11 @@ service cloud.firestore {
         && incoming().draws <= existing().draws + 1
         && incoming().elo >= existing().elo - 40
         && incoming().elo <= existing().elo + 40
-        && incoming().peakElo == (incoming().elo > existing().peakElo ? incoming().elo : existing().peakElo);
+        && incoming().peakElo == (incoming().elo > existing().peakElo ? incoming().elo : existing().peakElo)
+        && isValidCategoryEloTransition('bulletElo')
+        && isValidCategoryEloTransition('blitzElo')
+        && isValidCategoryEloTransition('rapidElo')
+        && isValidStreakTransition();
     }
 
     match /players/{uid} {
@@ -171,11 +219,19 @@ service cloud.firestore {
         ])
         && incoming().keys().hasOnly([
           'uid', 'displayName', 'photoURL', 'elo', 'peakElo',
-          'gamesPlayed', 'wins', 'losses', 'draws', 'rankTier', 'createdAt', 'updatedAt'
+          'gamesPlayed', 'wins', 'losses', 'draws', 'rankTier',
+          'bio', 'avatarId', 'playstyleTag', 'accentTheme',
+          'bulletElo', 'blitzElo', 'rapidElo', 'currentStreak', 'bestStreak',
+          'createdAt', 'updatedAt'
         ])
         && incoming().uid == uid
         && incoming().elo == 1200
         && incoming().peakElo == 1200
+        && (!('bulletElo' in incoming()) || incoming().bulletElo == 1200)
+        && (!('blitzElo' in incoming()) || incoming().blitzElo == 1200)
+        && (!('rapidElo' in incoming()) || incoming().rapidElo == 1200)
+        && (!('currentStreak' in incoming()) || incoming().currentStreak == 0)
+        && (!('bestStreak' in incoming()) || incoming().bestStreak == 0)
         && incoming().gamesPlayed == 0
         && incoming().wins == 0
         && incoming().losses == 0

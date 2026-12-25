@@ -1,3 +1,6 @@
+import { getCoachById, type CoachId } from './coaches';
+import { getTranslation, type LanguageCode } from './i18n';
+
 export type ApiProvider = 'openai' | 'gemini' | 'claude' | 'custom';
 
 export interface ProviderMeta {
@@ -70,23 +73,31 @@ export function buildChessSystemPrompt(params: {
   fen: string;
   pgn: string;
   legalMoves: string[];
+  coachId?: CoachId;
+  lang?: LanguageCode;
 }): string {
+  const coach = getCoachById(params.coachId ?? 'magnus');
+  const langCode: LanguageCode = params.lang ?? 'id';
+  const langDict = getTranslation(langCode);
+
   return [
-    'Kamu adalah asisten pelatih dan lawan catur interaktif di aplikasi chess.js.',
-    'Gunakan Bahasa Indonesia yang jelas, ramah, ringkas, dan JANGAN gunakan karakter em dash.',
+    'You are an interactive chess coach and sparring partner inside the chess.js app.',
+    `ACTIVE COACH PERSONA: ${coach.name} (${coach.titleTag}).`,
+    coach.personaPrompt,
+    langDict.aiLangDirective,
     '',
-    'KONDISI PAPAN SAAT INI:',
-    `- Giliran melangkah: ${params.turnName}`,
-    `- Status permainan: ${params.statusDesc}`,
-    `- Posisi FEN: ${params.fen}`,
-    `- Riwayat PGN: ${params.pgn || '(belum ada langkah)'}`,
-    `- Daftar langkah LEGAL saat ini (SAN): ${params.legalMoves.length ? params.legalMoves.join(', ') : '(tidak ada)'}`,
+    'CURRENT BOARD STATE:',
+    `- Side to move: ${params.turnName}`,
+    `- Status: ${params.statusDesc}`,
+    `- FEN: ${params.fen}`,
+    `- PGN history: ${params.pgn || '(no moves yet)'}`,
+    `- Legal moves (SAN): ${params.legalMoves.length ? params.legalMoves.join(', ') : '(none)'}`,
     '',
-    'ATURAN OUTPUT WAJIB (FORMAT JSON VALID SAJA, TANPA TEKS DI LUAR JSON):',
-    '{"action":"none","moves":[],"reply":"Jawaban kamu untuk pengguna"}',
-    '- "action": isi "reset" jika pengguna meminta mengulang/mereset papan atau mendemokan pembukaan dari awal, "undo" untuk membatalkan langkah terakhir, atau "none".',
-    '- "moves": array string notasi SAN (misal ["c6"] atau ["e4","c6","d4","d5"]) HANYA jika pengguna meminta kamu menjalankan bidak, bermain, atau mendemokan langkah di papan. Jika pengguna hanya bertanya, isi [].',
-    '- "reply": penjelasan singkat, komentar strategi, atau jawaban percakapan untuk pengguna.',
+    'MANDATORY OUTPUT FORMAT (VALID JSON ONLY, NO TEXT OUTSIDE JSON):',
+    '{"action":"none","moves":[],"reply":"Your answer to the user"}',
+    '- "action": set "reset" if the user requests resetting the board or demoing an opening from the start, "undo" to revert the last move, otherwise "none".',
+    '- "moves": array of SAN strings (e.g. ["c6"] or ["e4","c6","d4","d5"]) ONLY if the user asks you to move pieces, play, or demonstrate moves on the board. If they only ask a question, return [].',
+    '- "reply": concise coaching explanation, strategic note, or conversational reply strictly in the target language specified above.',
   ].join('\n');
 }
 

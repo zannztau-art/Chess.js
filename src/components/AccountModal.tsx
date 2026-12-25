@@ -1,8 +1,22 @@
 import { useEffect, useState } from 'react';
 import { Award, Check, LogOut, Mail, RefreshCw, ShieldAlert, X } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
-import { formatWinRate } from '../lib/elo';
+import { useLanguage } from '../contexts/LanguageContext';
+import { formatEloDelta, formatWinRate } from '../lib/elo';
 import { FIREBASE_PROJECT_ID } from '../lib/firebase';
+import {
+  ACCENT_THEMES,
+  AVATAR_PRESETS,
+  fetchMatchHistory,
+  getAvatarGlyph,
+  MAX_BIO_LEN,
+  PLAYSTYLE_TAGS,
+  type AccentThemeId,
+  type AvatarPresetId,
+  type MatchRecord,
+  type PlaystyleTag,
+} from '../lib/profileService';
+import type { TranslationDict } from '../lib/i18n';
 
 interface AccountModalProps {
   open: boolean;
@@ -11,7 +25,36 @@ interface AccountModalProps {
 
 type AuthTab = 'login' | 'register';
 
+const PLAYSTYLE_KEYS: Record<PlaystyleTag, keyof TranslationDict> = {
+  balanced: 'playstyleBalanced',
+  aggressive: 'playstyleAggressive',
+  positional: 'playstylePositional',
+  tactical: 'playstyleTactical',
+  solid: 'playstyleSolid',
+  curious: 'playstyleCurious',
+};
+
+const ACCENT_KEYS: Record<AccentThemeId, keyof TranslationDict> = {
+  'club-green': 'accentClubGreen',
+  'classic-amber': 'accentClassicAmber',
+  'strategy-blue': 'accentStrategyBlue',
+  'boss-crimson': 'accentBossCrimson',
+  'slate-mono': 'accentSlateMono',
+};
+
+const AVATAR_KEYS: Record<AvatarPresetId, keyof TranslationDict> = {
+  none: 'avatarNone',
+  king: 'avatarKing',
+  queen: 'avatarQueen',
+  rook: 'avatarRook',
+  bishop: 'avatarBishop',
+  knight: 'avatarKnight',
+  pawn: 'avatarPawn',
+  denia: 'avatarDenia',
+};
+
 export function AccountModal({ open, onClose }: AccountModalProps) {
+  const { t } = useLanguage();
   const {
     user,
     profile,
@@ -32,16 +75,50 @@ export function AccountModal({ open, onClose }: AccountModalProps) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [editName, setEditName] = useState('');
+  const [editBio, setEditBio] = useState('');
+  const [editAvatar, setEditAvatar] = useState<AvatarPresetId>('none');
+  const [editPlaystyle, setEditPlaystyle] = useState<PlaystyleTag>('balanced');
+  const [editAccent, setEditAccent] = useState<AccentThemeId>('club-green');
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
+
+  const [recentMatches, setRecentMatches] = useState<MatchRecord[]>([]);
+  const [matchesLoading, setMatchesLoading] = useState(false);
+  const [matchesError, setMatchesError] = useState(false);
 
   useEffect(() => {
     if (open) {
       clearAuthError();
       setNotice('');
-      if (profile?.displayName) setEditName(profile.displayName);
+      if (profile) {
+        setEditName(profile.displayName);
+        setEditBio(profile.bio);
+        setEditAvatar(profile.avatarId);
+        setEditPlaystyle(profile.playstyleTag);
+        setEditAccent(profile.accentTheme);
+      }
     }
-  }, [open, profile?.displayName, clearAuthError]);
+  }, [open, profile, clearAuthError]);
+
+  useEffect(() => {
+    if (!open || !user) return;
+    let active = true;
+    setMatchesLoading(true);
+    setMatchesError(false);
+    fetchMatchHistory(user.uid, 10)
+      .then((rows) => {
+        if (active) setRecentMatches(rows.slice(0, 10));
+      })
+      .catch(() => {
+        if (active) setMatchesError(true);
+      })
+      .finally(() => {
+        if (active) setMatchesLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [open, user]);
 
   useEffect(() => {
     if (!open) return;
@@ -76,7 +153,7 @@ export function AccountModal({ open, onClose }: AccountModalProps) {
       } else {
         const ok = await signUpWithEmail(displayNameInput, email, password);
         if (ok) {
-          setNotice('Akun dibuat. Cek kotak masuk email Anda untuk memverifikasi akun.');
+          setNotice(t('accSignupNotice'));
           setPassword('');
         }
       }
@@ -85,13 +162,19 @@ export function AccountModal({ open, onClose }: AccountModalProps) {
     }
   };
 
-  const handleSaveName = async (e: React.FormEvent) => {
+  const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     setBusy(true);
     setNotice('');
     try {
-      const ok = await saveProfileInfo(editName);
-      if (ok) setNotice('Nama profil berhasil diperbarui.');
+      const ok = await saveProfileInfo({
+        displayName: editName,
+        bio: editBio,
+        avatarId: editAvatar,
+        playstyleTag: editPlaystyle,
+        accentTheme: editAccent,
+      });
+      if (ok) setNotice(t('accSavedNotice'));
     } finally {
       setBusy(false);
     }
@@ -102,7 +185,7 @@ export function AccountModal({ open, onClose }: AccountModalProps) {
     setNotice('');
     try {
       const ok = await resendVerificationEmail();
-      if (ok) setNotice('Email verifikasi telah dikirim ulang.');
+      if (ok) setNotice(t('accResendNotice'));
     } finally {
       setBusy(false);
     }
@@ -113,10 +196,41 @@ export function AccountModal({ open, onClose }: AccountModalProps) {
     setNotice('');
     try {
       await refreshProfile();
-      setNotice('Status akun diperbarui.');
+      setNotice(t('accRefreshNotice'));
     } finally {
       setBusy(false);
     }
+  };
+
+  const renderAvatar = (sizeClass = 'h-12 w-12 text-lg') => {
+    const glyph = profile ? getAvatarGlyph(profile.avatarId) : '';
+    if (glyph) {
+      return (
+        <div
+          className={`flex ${sizeClass} shrink-0 items-center justify-center rounded-full border border-[var(--border)] bg-[var(--accent)] font-bold text-[var(--accent-fg)]`}
+          aria-hidden="true"
+        >
+          {glyph}
+        </div>
+      );
+    }
+    if (profile?.photoURL) {
+      return (
+        <img
+          src={profile.photoURL}
+          alt={profile.displayName}
+          referrerPolicy="no-referrer"
+          className={`${sizeClass} shrink-0 rounded-full border border-[var(--border)] object-cover`}
+        />
+      );
+    }
+    return (
+      <div
+        className={`flex ${sizeClass} shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-base font-bold text-[var(--accent-fg)]`}
+      >
+        {(profile?.displayName || 'P').slice(0, 1).toUpperCase()}
+      </div>
+    );
   };
 
   return (
@@ -128,24 +242,22 @@ export function AccountModal({ open, onClose }: AccountModalProps) {
       onClick={onClose}
     >
       <div
-        className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-xl border border-[var(--border)] bg-[var(--bg-surface)] p-5 text-[var(--ink-main)] shadow-lg sm:p-6"
+        className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl border border-[var(--border)] bg-[var(--bg-surface)] p-5 text-[var(--ink-main)] shadow-lg sm:p-6"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-3 border-b border-[var(--border)] pb-3.5">
           <div>
             <h2 id="account-modal-title" className="font-display text-lg font-bold">
-              {user ? 'Profil & Akun' : 'Masuk ke chess.js'}
+              {user ? t('accTitleSignedIn') : t('accTitleGuest')}
             </h2>
             <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
-              {user
-                ? 'Rating ELO dan riwayat pertandingan Anda terhubung ke akun ini.'
-                : 'Simpan rating ELO, masuk papan peringkat, dan catat riwayat PvP.'}
+              {user ? t('accSubSignedIn') : t('accSubGuest')}
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Tutup dialog akun"
+            aria-label={t('accClose')}
             className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[var(--border)] text-[var(--ink-muted)] hover:bg-[var(--bg-inset)] hover:text-[var(--ink-main)]"
           >
             <X className="h-4 w-4" aria-hidden="true" />
@@ -161,9 +273,7 @@ export function AccountModal({ open, onClose }: AccountModalProps) {
               <p>{authError}</p>
               {needsEmailProviderSetup && (
                 <p className="mt-1.5 text-[11px] font-normal text-[var(--ink-main)]">
-                  Buka Firebase Console proyek <strong>{FIREBASE_PROJECT_ID}</strong> &rarr;{' '}
-                  <strong>Authentication</strong> &rarr; <strong>Sign-in method</strong> &rarr;
-                  aktifkan <strong>Email/Password</strong>, lalu coba lagi.
+                  {t('accEmailSetupHint', { project: FIREBASE_PROJECT_ID })}
                 </p>
               )}
             </div>
@@ -179,31 +289,29 @@ export function AccountModal({ open, onClose }: AccountModalProps) {
           )}
 
           {user && profile ? (
-            <div className="space-y-4">
-              <div className="flex items-center gap-3 rounded-lg border border-[var(--border)] bg-[var(--bg-page)] p-3.5">
-                {profile.photoURL ? (
-                  <img
-                    src={profile.photoURL}
-                    alt={profile.displayName}
-                    referrerPolicy="no-referrer"
-                    className="h-12 w-12 shrink-0 rounded-full border border-[var(--border)] object-cover"
-                  />
-                ) : (
-                  <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-base font-bold text-[var(--accent-fg)]">
-                    {profile.displayName.slice(0, 1).toUpperCase()}
-                  </div>
-                )}
-                <div className="min-w-0 flex-1">
-                  <div className="truncate font-semibold text-[var(--ink-main)]">
-                    {profile.displayName}
+            <div className="space-y-5">
+              {/* Summary card */}
+              <div className="flex items-start gap-3 rounded-lg border border-[var(--border)] bg-[var(--bg-page)] p-3.5">
+                {renderAvatar()}
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                    <span className="truncate font-semibold text-[var(--ink-main)]">
+                      {profile.displayName}
+                    </span>
+                    <span className="text-[11px] font-semibold text-[var(--accent)]">
+                      {t(PLAYSTYLE_KEYS[profile.playstyleTag])}
+                    </span>
                   </div>
                   <div className="truncate text-xs text-[var(--ink-muted)]">{user.email}</div>
-                  <div className="mt-1 flex items-center gap-2 text-xs">
+                  {profile.bio && (
+                    <p className="text-xs leading-snug text-[var(--ink-main)]">{profile.bio}</p>
+                  )}
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5 text-xs tabular-nums">
                     <span className="inline-flex items-center gap-1 font-semibold text-[var(--accent)]">
                       <Award className="h-3.5 w-3.5" aria-hidden="true" />
                       {profile.elo} ELO
                     </span>
-                    <span className="text-[var(--ink-muted)]">{profile.rankTier}</span>
+                    <span className="text-[var(--ink-muted)]">· {profile.rankTier}</span>
                   </div>
                 </div>
               </div>
@@ -212,77 +320,278 @@ export function AccountModal({ open, onClose }: AccountModalProps) {
                 <div className="space-y-2 rounded-lg border border-[var(--accent)] bg-[var(--bg-page)] p-3 text-xs">
                   <div className="flex items-center gap-1.5 font-semibold text-[var(--accent)]">
                     <ShieldAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    Email belum diverifikasi
+                    {t('accVerifyTitle')}
                   </div>
-                  <p className="text-[var(--ink-muted)]">
-                    Verifikasi email diperlukan sebelum skor ELO dan perubahan profil disimpan ke cloud.
-                  </p>
+                  <p className="text-[var(--ink-muted)]">{t('accVerifyDesc')}</p>
                   <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
                       disabled={busy}
                       onClick={() => void handleResend()}
-                      className="inline-flex min-h-[34px] items-center gap-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 text-xs font-semibold hover:bg-[var(--bg-inset)] disabled:opacity-50"
+                      className="inline-flex min-h-[36px] items-center gap-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 text-xs font-semibold hover:bg-[var(--bg-inset)] disabled:opacity-50"
                     >
                       <Mail className="h-3.5 w-3.5" aria-hidden="true" />
-                      Kirim Ulang
+                      {t('accResend')}
                     </button>
                     <button
                       type="button"
                       disabled={busy}
                       onClick={() => void handleRefresh()}
-                      className="inline-flex min-h-[34px] items-center gap-1 rounded-md bg-[var(--accent)] px-2.5 text-xs font-semibold text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                      className="inline-flex min-h-[36px] items-center gap-1 rounded-md bg-[var(--accent)] px-2.5 text-xs font-semibold text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
                     >
                       <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                      Cek Status
+                      {t('accCheckStatus')}
                     </button>
                   </div>
                 </div>
               )}
 
-              <div className="grid grid-cols-4 gap-2 text-center">
-                <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-page)] p-2.5">
-                  <div className="text-base font-bold text-[var(--ink-main)]">{profile.gamesPlayed}</div>
-                  <div className="text-[11px] text-[var(--ink-muted)]">Main</div>
-                </div>
-                <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-page)] p-2.5">
-                  <div className="text-base font-bold text-[var(--ok)]">{profile.wins}</div>
-                  <div className="text-[11px] text-[var(--ink-muted)]">Menang</div>
-                </div>
-                <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-page)] p-2.5">
-                  <div className="text-base font-bold text-[var(--err)]">{profile.losses}</div>
-                  <div className="text-[11px] text-[var(--ink-muted)]">Kalah</div>
-                </div>
-                <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-page)] p-2.5">
-                  <div className="text-base font-bold text-[var(--ink-main)]">
-                    {formatWinRate(profile.wins, profile.gamesPlayed)}
+              {/* Split Elo ratings */}
+              <div className="space-y-2">
+                <h3 className="text-xs font-semibold text-[var(--ink-muted)]">
+                  {t('accRatingTitle')}
+                </h3>
+                <div className="grid grid-cols-3 gap-2 text-center tabular-nums">
+                  <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-page)] p-2.5">
+                    <div className="text-[11px] font-medium text-[var(--ink-muted)]">Bullet</div>
+                    <div className="font-mono text-base font-bold text-[var(--ink-main)]">
+                      {profile.bulletElo}
+                    </div>
                   </div>
-                  <div className="text-[11px] text-[var(--ink-muted)]">Rasio</div>
+                  <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-page)] p-2.5">
+                    <div className="text-[11px] font-medium text-[var(--ink-muted)]">Blitz</div>
+                    <div className="font-mono text-base font-bold text-[var(--ink-main)]">
+                      {profile.blitzElo}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-page)] p-2.5">
+                    <div className="text-[11px] font-medium text-[var(--ink-muted)]">Rapid</div>
+                    <div className="font-mono text-base font-bold text-[var(--ink-main)]">
+                      {profile.rapidElo}
+                    </div>
+                  </div>
                 </div>
               </div>
 
-              <form onSubmit={handleSaveName} className="space-y-2 border-t border-[var(--border)] pt-3">
-                <label className="flex flex-col gap-1">
-                  <span className="text-xs font-semibold text-[var(--ink-muted)]">Nama Tampilan</span>
-                  <div className="flex gap-2">
+              {/* Record stats */}
+              <div className="grid grid-cols-3 gap-2 text-center tabular-nums sm:grid-cols-6">
+                <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-page)] p-2">
+                  <div className="text-sm font-bold text-[var(--ok)]">{profile.wins}</div>
+                  <div className="text-[10px] text-[var(--ink-muted)]">{t('accStatWins')}</div>
+                </div>
+                <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-page)] p-2">
+                  <div className="text-sm font-bold text-[var(--err)]">{profile.losses}</div>
+                  <div className="text-[10px] text-[var(--ink-muted)]">{t('accStatLosses')}</div>
+                </div>
+                <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-page)] p-2">
+                  <div className="text-sm font-bold text-[var(--ink-main)]">{profile.draws}</div>
+                  <div className="text-[10px] text-[var(--ink-muted)]">{t('accStatDraws')}</div>
+                </div>
+                <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-page)] p-2">
+                  <div className="text-sm font-bold text-[var(--ink-main)]">
+                    {formatWinRate(profile.wins, profile.gamesPlayed)}
+                  </div>
+                  <div className="text-[10px] text-[var(--ink-muted)]">{t('accStatWinRate')}</div>
+                </div>
+                <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-page)] p-2">
+                  <div className="text-sm font-bold text-[var(--accent)]">
+                    {profile.currentStreak}
+                  </div>
+                  <div className="text-[10px] text-[var(--ink-muted)]">{t('accStatStreak')}</div>
+                </div>
+                <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-page)] p-2">
+                  <div className="text-sm font-bold text-[var(--ink-main)]">
+                    {profile.bestStreak}
+                  </div>
+                  <div className="text-[10px] text-[var(--ink-muted)]">{t('accStatBestStreak')}</div>
+                </div>
+              </div>
+
+              {/* Profile customization form */}
+              <form
+                onSubmit={handleSaveProfile}
+                className="space-y-3 border-t border-[var(--border)] pt-4"
+              >
+                <h3 className="text-xs font-semibold text-[var(--ink-muted)]">
+                  {t('accCustomizeTitle')}
+                </h3>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <label className="flex flex-col gap-1">
+                    <span className="text-xs font-semibold text-[var(--ink-muted)]">
+                      {t('accFieldDisplayName')}
+                    </span>
                     <input
                       type="text"
                       maxLength={40}
                       value={editName}
                       onChange={(e) => setEditName(e.target.value)}
-                      className="min-h-[40px] min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-[var(--bg-page)] px-3 text-sm text-[var(--ink-main)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
+                      className="min-h-[40px] rounded-lg border border-[var(--border)] bg-[var(--bg-page)] px-3 text-sm text-[var(--ink-main)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
                     />
-                    <button
-                      type="submit"
-                      disabled={busy || !user.emailVerified}
-                      className="inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-lg bg-[var(--accent)] px-3.5 text-xs font-semibold text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                  </label>
+
+                  <label className="flex flex-col gap-1">
+                    <span className="text-xs font-semibold text-[var(--ink-muted)]">
+                      {t('accFieldPlaystyle')}
+                    </span>
+                    <select
+                      value={editPlaystyle}
+                      onChange={(e) => setEditPlaystyle(e.target.value as PlaystyleTag)}
+                      className="min-h-[40px] rounded-lg border border-[var(--border)] bg-[var(--bg-page)] px-3 text-sm text-[var(--ink-main)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
                     >
-                      <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                      Simpan
-                    </button>
+                      {PLAYSTYLE_TAGS.map((tag) => (
+                        <option key={tag} value={tag}>
+                          {t(PLAYSTYLE_KEYS[tag])}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+
+                <label className="flex flex-col gap-1">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-[var(--ink-muted)]">
+                      {t('accFieldBio')}
+                    </span>
+                    <span className="font-mono text-[11px] text-[var(--ink-muted)] tabular-nums">
+                      {editBio.length}/{MAX_BIO_LEN}
+                    </span>
                   </div>
+                  <textarea
+                    rows={2}
+                    maxLength={MAX_BIO_LEN}
+                    value={editBio}
+                    onChange={(e) => setEditBio(e.target.value)}
+                    placeholder={t('accBioPlaceholder')}
+                    className="resize-none rounded-lg border border-[var(--border)] bg-[var(--bg-page)] px-3 py-2 text-sm text-[var(--ink-main)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
+                  />
                 </label>
+
+                <div className="space-y-1.5">
+                  <span className="block text-xs font-semibold text-[var(--ink-muted)]">
+                    {t('accFieldAvatar')}
+                  </span>
+                  <div className="grid grid-cols-4 gap-1.5 sm:grid-cols-8">
+                    {AVATAR_PRESETS.map((av) => {
+                      const active = editAvatar === av.id;
+                      return (
+                        <button
+                          key={av.id}
+                          type="button"
+                          onClick={() => setEditAvatar(av.id)}
+                          aria-pressed={active}
+                          aria-label={t(AVATAR_KEYS[av.id])}
+                          title={t(AVATAR_KEYS[av.id])}
+                          className={`flex min-h-[38px] items-center justify-center rounded-lg border text-sm font-semibold transition-colors ${
+                            active
+                              ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-fg)]'
+                              : 'border-[var(--border)] bg-[var(--bg-page)] text-[var(--ink-main)] hover:bg-[var(--bg-inset)]'
+                          }`}
+                        >
+                          {av.glyph || (profile.displayName.slice(0, 1).toUpperCase() || 'A')}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <span className="block text-xs font-semibold text-[var(--ink-muted)]">
+                    {t('accFieldAccent')}
+                  </span>
+                  <div className="flex flex-wrap gap-2">
+                    {ACCENT_THEMES.map((theme) => {
+                      const active = editAccent === theme.id;
+                      return (
+                        <button
+                          key={theme.id}
+                          type="button"
+                          onClick={() => setEditAccent(theme.id)}
+                          aria-pressed={active}
+                          className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors ${
+                            active
+                              ? 'border-[var(--ink-main)] bg-[var(--bg-inset)] text-[var(--ink-main)]'
+                              : 'border-[var(--border)] bg-[var(--bg-page)] text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
+                          }`}
+                        >
+                          <span
+                            className="h-3.5 w-3.5 shrink-0 rounded-full border border-black/15"
+                            style={{ backgroundColor: theme.swatch }}
+                            aria-hidden="true"
+                          />
+                          {t(ACCENT_KEYS[theme.id])}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={busy || !user.emailVerified}
+                  className="inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-lg bg-[var(--accent)] px-4 text-sm font-semibold text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                >
+                  <Check className="h-4 w-4" aria-hidden="true" />
+                  {t('accSaveProfile')}
+                </button>
               </form>
+
+              {/* Last 10 Matches */}
+              <div className="space-y-2 border-t border-[var(--border)] pt-4">
+                <h3 className="text-xs font-semibold text-[var(--ink-muted)]">
+                  {t('accHistoryTitle')}
+                </h3>
+                {matchesLoading ? (
+                  <p className="text-xs text-[var(--ink-muted)]">{t('accHistoryLoading')}</p>
+                ) : matchesError ? (
+                  <p className="text-xs text-[var(--err)]">{t('accHistoryError')}</p>
+                ) : recentMatches.length === 0 ? (
+                  <p className="text-xs text-[var(--ink-muted)]">{t('accHistoryEmpty')}</p>
+                ) : (
+                  <div className="divide-y divide-[var(--border)] rounded-lg border border-[var(--border)] bg-[var(--bg-page)]">
+                    {recentMatches.map((m) => {
+                      const resLabel =
+                        m.result === 'win'
+                          ? t('accResWin')
+                          : m.result === 'loss'
+                            ? t('accResLoss')
+                            : t('accResDraw');
+                      const resColor =
+                        m.result === 'win'
+                          ? 'text-[var(--ok)]'
+                          : m.result === 'loss'
+                            ? 'text-[var(--err)]'
+                            : 'text-[var(--ink-muted)]';
+                      return (
+                        <div
+                          key={m.matchId}
+                          className="flex items-center justify-between gap-2 px-3 py-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <div className="truncate font-semibold text-[var(--ink-main)]">
+                              vs {m.opponentName}{' '}
+                              <span className="font-mono font-normal text-[var(--ink-muted)]">
+                                ({m.opponentElo})
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-[var(--ink-muted)]">
+                              {m.timeControl.toUpperCase()} · {m.rated ? t('accRated') : t('accCasual')} · {m.movesCount} {t('accMovesUnit')}
+                            </div>
+                          </div>
+                          <div className="shrink-0 text-right tabular-nums">
+                            <div className={`font-semibold ${resColor}`}>{resLabel}</div>
+                            {m.rated && (
+                              <div className="font-mono text-[11px] text-[var(--ink-muted)]">
+                                {formatEloDelta(m.eloDelta)}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
 
               <button
                 type="button"
@@ -294,7 +603,7 @@ export function AccountModal({ open, onClose }: AccountModalProps) {
                 className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-lg border border-[var(--err)] bg-[var(--bg-surface)] px-4 text-sm font-semibold text-[var(--err)] hover:bg-[var(--err-soft)] disabled:opacity-50"
               >
                 <LogOut className="h-4 w-4" aria-hidden="true" />
-                Keluar dari Akun
+                {t('accSignOut')}
               </button>
             </div>
           ) : (
@@ -323,24 +632,24 @@ export function AccountModal({ open, onClose }: AccountModalProps) {
                     d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
                   />
                 </svg>
-                {busy ? 'Memproses...' : 'Lanjutkan dengan Google'}
+                {busy ? t('accProcessing') : t('accGoogle')}
               </button>
 
               <div className="flex items-center gap-3 text-[11px] font-medium text-[var(--ink-muted)]">
                 <span className="h-px flex-1 bg-[var(--border)]" />
-                <span>atau dengan Email</span>
+                <span>{t('accOrEmail')}</span>
                 <span className="h-px flex-1 bg-[var(--border)]" />
               </div>
 
               <div
                 role="tablist"
-                aria-label="Metode autentikasi email"
+                aria-label={t('accOrEmail')}
                 className="grid grid-cols-2 gap-1 rounded-lg border border-[var(--border)] bg-[var(--bg-inset)] p-1"
               >
                 {(
                   [
-                    ['login', 'Masuk'],
-                    ['register', 'Daftar Baru'],
+                    ['login', t('accTabLogin')],
+                    ['register', t('accTabRegister')],
                   ] as const
                 ).map(([id, label]) => (
                   <button
@@ -366,41 +675,47 @@ export function AccountModal({ open, onClose }: AccountModalProps) {
               <form onSubmit={handleEmailSubmit} className="space-y-3">
                 {tab === 'register' && (
                   <label className="flex flex-col gap-1">
-                    <span className="text-xs font-semibold text-[var(--ink-muted)]">Nama Pemain</span>
+                    <span className="text-xs font-semibold text-[var(--ink-muted)]">
+                      {t('accPlayerName')}
+                    </span>
                     <input
                       type="text"
                       maxLength={40}
                       required
                       value={displayNameInput}
                       onChange={(e) => setDisplayNameInput(e.target.value)}
-                      placeholder="Contoh: Bima Pratama"
+                      placeholder={t('accPlayerNamePlaceholder')}
                       className="min-h-[42px] rounded-lg border border-[var(--border)] bg-[var(--bg-page)] px-3 text-sm text-[var(--ink-main)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
                     />
                   </label>
                 )}
 
                 <label className="flex flex-col gap-1">
-                  <span className="text-xs font-semibold text-[var(--ink-muted)]">Email</span>
+                  <span className="text-xs font-semibold text-[var(--ink-muted)]">
+                    {t('accEmail')}
+                  </span>
                   <input
                     type="email"
                     maxLength={254}
                     required
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="nama@contoh.com"
+                    placeholder="name@example.com"
                     className="min-h-[42px] rounded-lg border border-[var(--border)] bg-[var(--bg-page)] px-3 text-sm text-[var(--ink-main)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
                   />
                 </label>
 
                 <label className="flex flex-col gap-1">
-                  <span className="text-xs font-semibold text-[var(--ink-muted)]">Kata Sandi</span>
+                  <span className="text-xs font-semibold text-[var(--ink-muted)]">
+                    {t('accPassword')}
+                  </span>
                   <input
                     type="password"
                     required
                     minLength={6}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Minimal 6 karakter"
+                    placeholder={t('accPasswordPlaceholder')}
                     className="min-h-[42px] rounded-lg border border-[var(--border)] bg-[var(--bg-page)] px-3 text-sm text-[var(--ink-main)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
                   />
                 </label>
@@ -410,13 +725,12 @@ export function AccountModal({ open, onClose }: AccountModalProps) {
                   disabled={busy}
                   className="inline-flex min-h-[44px] w-full items-center justify-center rounded-lg bg-[var(--accent)] px-4 text-sm font-semibold text-[var(--accent-fg)] transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-50"
                 >
-                  {tab === 'login' ? 'Masuk dengan Email' : 'Daftar Akun'}
+                  {tab === 'login' ? t('accSubmitLogin') : t('accSubmitRegister')}
                 </button>
               </form>
 
               <p className="text-[11px] leading-relaxed text-[var(--ink-muted)]">
-                Login dengan Google langsung aktif. Untuk opsi Email/Password, aktifkan provider
-                tersebut di Firebase Console apabila belum tersedia.
+                {t('accEmailNote')}
               </p>
             </div>
           )}

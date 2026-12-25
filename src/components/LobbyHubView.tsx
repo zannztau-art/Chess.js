@@ -12,12 +12,14 @@ import {
 } from 'lucide-react';
 import type { GameMode } from '../lib/chessLogic';
 import { useAuth } from '../contexts/AuthContext';
+import { useLanguage } from '../contexts/LanguageContext';
+import { getAvatarGlyph } from '../lib/profileService';
 
 export type PvPStartTab = 'rooms' | 'leaderboard' | 'history';
 
 interface LobbyHubViewProps {
   androidFileCount: number;
-  onOpenSimulator: (mode?: GameMode) => void;
+  onOpenSimulator: (mode?: GameMode, bossDenia?: boolean) => void;
   onOpenPvp: (tab?: PvPStartTab) => void;
   onOpenAndroid: () => void;
   onOpenAccount: () => void;
@@ -37,6 +39,7 @@ export function LobbyHubView({
   onOpenAccount,
 }: LobbyHubViewProps) {
   const { user, profile } = useAuth();
+  const { t } = useLanguage();
   const [counts, setCounts] = useState<RoomSummaryCounts>({ total: 0, waiting: 0, playing: 0 });
   const [countsLoaded, setCountsLoaded] = useState(false);
 
@@ -88,12 +91,10 @@ export function LobbyHubView({
       <section className="flex flex-wrap items-end justify-between gap-6 border-b border-[var(--border)] pb-6">
         <div className="max-w-2xl space-y-2">
           <h1 className="font-display text-3xl font-bold tracking-tight text-[var(--ink-main)] sm:text-5xl sm:leading-[1.08]">
-            {profile ? `Halo, ${profile.displayName}.` : 'Pilih Arena Bermain Anda.'}
+            {profile ? t('hubTitleUser', { name: profile.displayName }) : t('hubTitleGuest')}
           </h1>
           <p className="text-sm leading-relaxed text-[var(--ink-muted)] sm:text-base">
-            Dua jalur utama dalam satu ruang catur: latih strategi bersama mesin dan Chatbot AI di{' '}
-            <strong className="font-semibold text-[var(--ink-main)]">Simulator</strong>, atau tanding langsung secara real-time dengan rating ELO di{' '}
-            <strong className="font-semibold text-[var(--ink-main)]">PvP Online</strong>.
+            {t('hubSubtitle')}
           </p>
         </div>
 
@@ -104,7 +105,11 @@ export function LobbyHubView({
               onClick={onOpenAccount}
               className="flex items-center gap-3 rounded-xl border border-[var(--border)] bg-[var(--bg-surface)] px-4 py-2.5 text-left transition-colors hover:border-[var(--border-strong)]"
             >
-              {profile.photoURL ? (
+              {getAvatarGlyph(profile.avatarId) ? (
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-base font-bold text-[var(--accent-fg)]">
+                  {getAvatarGlyph(profile.avatarId)}
+                </span>
+              ) : profile.photoURL ? (
                 <img
                   src={profile.photoURL}
                   alt={profile.displayName}
@@ -118,8 +123,8 @@ export function LobbyHubView({
               )}
               <div>
                 <div className="text-xs font-semibold text-[var(--ink-muted)]">{profile.rankTier}</div>
-                <div className="font-mono text-base font-bold text-[var(--ink-main)]">
-                  {profile.elo} <span className="text-xs font-sans font-medium text-[var(--accent)]">ELO</span>
+                <div className="font-mono text-base font-bold text-[var(--ink-main)] tabular-nums">
+                  {profile.elo} <span className="font-sans text-xs font-medium text-[var(--accent)]">ELO</span>
                 </div>
               </div>
             </button>
@@ -130,7 +135,7 @@ export function LobbyHubView({
               className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 text-sm font-semibold text-[var(--ink-main)] transition-colors hover:bg-[var(--bg-inset)]"
             >
               <Award className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
-              Masuk untuk Simpan ELO
+              {t('hubLoginCta')}
             </button>
           )}
         </div>
@@ -145,10 +150,10 @@ export function LobbyHubView({
               <div className="space-y-2">
                 <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[var(--accent)]">
                   <Bot className="h-4 w-4" aria-hidden="true" />
-                  Fitur Utama 01
+                  {t('hubFeature1')}
                 </span>
                 <h2 className="font-display text-2xl font-bold tracking-tight text-[var(--ink-main)] sm:text-3xl">
-                  Simulator &amp; AI
+                  {t('hubSimTitle')}
                 </h2>
               </div>
 
@@ -180,22 +185,23 @@ export function LobbyHubView({
             </div>
 
             <p className="text-sm leading-relaxed text-[var(--ink-muted)]">
-              Main bebas tanpa batas waktu, uji variasi pembukaan dengan notasi PGN/FEN, tantang mesin catur lokal (Depth 1–3), tonton duel AI vs AI, atau diskusikan posisi dengan Chatbot AI.
+              {t('hubSimDesc')}
             </p>
 
             {/* Quick mode launchers */}
             <div className="divide-y divide-[var(--border)] border-y border-[var(--border)]">
               {(
                 [
-                  ['sandbox', 'Simulasi Bebas', 'Mainkan kedua sisi atau analisa dengan Chatbot AI'],
-                  ['ai-black', 'Lawan Mesin Lokal', 'Pilih level Depth 1 sampai Depth 3'],
-                  ['ai-vs-ai', 'Duel AI vs AI', 'Saksikan dua mesin catur bertanding otomatis'],
+                  ['sandbox', false, t('hubSimSandbox'), t('hubSimSandboxDesc')],
+                  ['ai-black', false, t('hubSimEngine'), t('hubSimEngineDesc')],
+                  ['ai-black', true, t('hubSimDenia'), t('hubSimDeniaDesc')],
+                  ['ai-vs-ai', false, t('hubSimAiVsAi'), t('hubSimAiVsAiDesc')],
                 ] as const
-              ).map(([mode, title, desc]) => (
+              ).map(([mode, isDenia, title, desc]) => (
                 <button
-                  key={mode}
+                  key={`${mode}-${String(isDenia)}`}
                   type="button"
-                  onClick={() => onOpenSimulator(mode)}
+                  onClick={() => onOpenSimulator(mode, isDenia)}
                   className="group flex w-full items-center justify-between gap-3 py-3 text-left transition-colors hover:text-[var(--accent)]"
                 >
                   <div>
@@ -218,7 +224,7 @@ export function LobbyHubView({
             onClick={() => onOpenSimulator()}
             className="mt-6 inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-5 text-sm font-semibold text-[var(--accent-fg)] transition-colors hover:bg-[var(--accent-hover)]"
           >
-            <span>Buka Simulator</span>
+            <span>{t('hubOpenSim')}</span>
             <ArrowRight className="h-4 w-4" aria-hidden="true" />
           </button>
         </article>
@@ -230,28 +236,26 @@ export function LobbyHubView({
               <div className="space-y-2">
                 <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[var(--accent)]">
                   <Swords className="h-4 w-4" aria-hidden="true" />
-                  Fitur Utama 02
+                  {t('hubFeature2')}
                 </span>
                 <h2 className="font-display text-2xl font-bold tracking-tight text-[var(--ink-main)] sm:text-3xl">
-                  PvP Online &amp; ELO
+                  {t('hubPvpTitle')}
                 </h2>
               </div>
 
               {/* Clean typographic live room counter */}
               <div className="flex h-20 w-24 shrink-0 flex-col items-center justify-center rounded-lg border border-[var(--border-strong)] bg-[var(--bg-inset)] px-2 text-center">
-                <span className="font-mono text-2xl font-bold leading-none text-[var(--ink-main)]">
+                <span className="font-mono text-2xl font-bold leading-none text-[var(--ink-main)] tabular-nums">
                   {countsLoaded ? counts.total : '–'}
                 </span>
                 <span className="mt-1 text-[11px] font-medium text-[var(--ink-muted)]">
-                  Meja Aktif
+                  {t('hubActiveTables')}
                 </span>
               </div>
             </div>
 
             <p className="text-sm leading-relaxed text-[var(--ink-muted)]">
-              Buat meja pribadi atau bergabung lewat kode undangan. Pilih pertandingan{' '}
-              <strong className="font-medium text-[var(--ink-main)]">Berperingkat (ELO)</strong> atau{' '}
-              <strong className="font-medium text-[var(--ink-main)]">Santai</strong> lengkap dengan kontrol waktu, obrolan meja, papan peringkat, dan riwayat akun.
+              {t('hubPvpDesc')}
             </p>
 
             {/* Quick PvP tab launchers */}
@@ -264,16 +268,16 @@ export function LobbyHubView({
                 <div>
                   <div className="flex items-center gap-2 text-sm font-semibold text-[var(--ink-main)] group-hover:text-[var(--accent)]">
                     <Users className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
-                    Daftar Meja &amp; Buat Room
+                    {t('hubRoomsTitle')}
                   </div>
                   <div className="text-xs text-[var(--ink-muted)]">
                     {countsLoaded
                       ? counts.waiting > 0
-                        ? `${counts.waiting} meja menunggu lawan · ${counts.playing} sedang bermain`
+                        ? t('hubRoomsWaiting', { waiting: counts.waiting, playing: counts.playing })
                         : counts.playing > 0
-                          ? `${counts.playing} pertandingan berlangsung — tonton atau buat meja baru`
-                          : 'Buat meja baru dan bagikan kode ke lawan Anda'
-                      : 'Memeriksa meja aktif saat ini...'}
+                          ? t('hubRoomsPlayingOnly', { playing: counts.playing })
+                          : t('hubRoomsEmpty')
+                      : t('hubRoomsChecking')}
                   </div>
                 </div>
                 <ChevronRight
@@ -290,10 +294,10 @@ export function LobbyHubView({
                 <div>
                   <div className="flex items-center gap-2 text-sm font-semibold text-[var(--ink-main)] group-hover:text-[var(--accent)]">
                     <Trophy className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
-                    Papan Peringkat ELO
+                    {t('hubLeaderboardTitle')}
                   </div>
                   <div className="text-xs text-[var(--ink-muted)]">
-                    Pantau peringkat teratas, tingkat pemain, dan rasio kemenangan
+                    {t('hubLeaderboardDesc')}
                   </div>
                 </div>
                 <ChevronRight
@@ -310,10 +314,10 @@ export function LobbyHubView({
                 <div>
                   <div className="flex items-center gap-2 text-sm font-semibold text-[var(--ink-main)] group-hover:text-[var(--accent)]">
                     <Clock className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
-                    Riwayat &amp; Statistik Akun
+                    {t('hubHistoryTitle')}
                   </div>
                   <div className="text-xs text-[var(--ink-muted)]">
-                    Lihat rekam jejak pertandingan dan perubahan ELO tiap partai
+                    {t('hubHistoryDesc')}
                   </div>
                 </div>
                 <ChevronRight
@@ -329,7 +333,7 @@ export function LobbyHubView({
             onClick={() => onOpenPvp('rooms')}
             className="mt-6 inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border-2 border-[var(--accent)] bg-[var(--bg-surface)] px-5 text-sm font-semibold text-[var(--accent)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--accent-fg)]"
           >
-            <span>Masuk Lobby PvP</span>
+            <span>{t('hubEnterPvp')}</span>
             <ArrowRight className="h-4 w-4" aria-hidden="true" />
           </button>
         </article>
@@ -339,16 +343,14 @@ export function LobbyHubView({
       <section className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border)] pt-5 text-sm">
         <div className="flex items-center gap-2.5 text-[var(--ink-muted)]">
           <Smartphone className="h-4 w-4 shrink-0 text-[var(--accent)]" aria-hidden="true" />
-          <span>
-            Tersedia juga kode sumber aplikasi Android Kotlin &amp; Jetpack Compose ({androidFileCount} file).
-          </span>
+          <span>{t('hubAndroidNote', { count: androidFileCount })}</span>
         </div>
         <button
           type="button"
           onClick={onOpenAndroid}
           className="inline-flex items-center gap-1 font-semibold text-[var(--ink-main)] underline-offset-4 hover:text-[var(--accent)] hover:underline"
         >
-          Lihat Proyek Android
+          {t('hubAndroidLink')}
           <ChevronRight className="h-4 w-4" aria-hidden="true" />
         </button>
       </section>

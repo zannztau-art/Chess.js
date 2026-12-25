@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Chess, type Move, type PieceSymbol, type Square } from 'chess.js';
-import { Download, Moon, Pause, Play, RotateCcw, Sun, Undo2, ArrowUpDown, User } from 'lucide-react';
+import { ArrowLeft, ArrowUpDown, Download, Moon, Pause, Play, RotateCcw, Sun, Undo2, User } from 'lucide-react';
 import {
   detectOpening,
   evalToPercentage,
@@ -33,24 +33,53 @@ import { LobbyHubView, type PvPStartTab } from './components/LobbyHubView';
 import { AccountModal } from './components/AccountModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
+import { LanguageProvider, useLanguage } from './contexts/LanguageContext';
+import { LANGUAGES, type LanguageCode } from './lib/i18n';
+import { COACH_STORAGE_KEY, DEFAULT_COACH_ID, getCoachById, isValidCoachId, type CoachId } from './lib/coaches';
+import {
+  DENIA_DEFAULT_DEPTH,
+  detectPlayerBlunder,
+  evaluateDeniaPosition,
+  getBestDeniaMove,
+  getDeniaDialog,
+  type DeniaDialogEvent,
+} from './lib/deniaEngine';
+import { getAvatarGlyph } from './lib/profileService';
+import { TemplateSwitcher } from './components/TemplateSwitcher';
+import {
+  DEFAULT_TEMPLATE_ID,
+  isValidTemplateId,
+  TEMPLATE_STORAGE_KEY,
+  type BoardTemplateId,
+} from './lib/templates';
 
 type AppView = 'hub' | 'simulator' | 'lobby' | 'android';
 type RightTab = 'chat' | 'code' | 'scoresheet';
+
+const VIEW_ORDER: Record<AppView, number> = {
+  hub: 0,
+  simulator: 1,
+  lobby: 2,
+  android: 3,
+};
 
 const SESSION_KEY = 'klub_catur_api_cfg';
 
 export default function App() {
   return (
     <ErrorBoundary>
-      <AuthProvider>
-        <AppContent />
-      </AuthProvider>
+      <LanguageProvider>
+        <AuthProvider>
+          <AppContent />
+        </AuthProvider>
+      </LanguageProvider>
     </ErrorBoundary>
   );
 }
 
 function AppContent() {
   const { user, profile } = useAuth();
+  const { lang, setLang, t } = useLanguage();
   const [accountOpen, setAccountOpen] = useState(false);
   const gameRef = useRef<Chess>(new Chess());
   const nextIdRef = useRef(1);
@@ -69,14 +98,30 @@ function AppContent() {
   }, []);
 
   const [view, setView] = useState<AppView>(initialRoomCode ? 'lobby' : 'hub');
+  const [slideDir, setSlideDir] = useState<'forward' | 'back'>('forward');
   const [pvpStartTab, setPvpStartTab] = useState<PvPStartTab>('rooms');
   const [rightTab, setRightTab] = useState<RightTab>('chat');
   const [isDark, setIsDark] = useState(false);
+  const [templateId, setTemplateId] = useState<BoardTemplateId>(() => {
+    try {
+      const saved = window.localStorage.getItem(TEMPLATE_STORAGE_KEY);
+      if (isValidTemplateId(saved)) return saved;
+    } catch {
+      // Ignore storage access errors
+    }
+    return DEFAULT_TEMPLATE_ID;
+  });
 
   // Version counter triggers React re-renders cleanly after mutating gameRef
   const [boardVersion, setBoardVersion] = useState(0);
   const [flipped, setFlipped] = useState(false);
+  const [flipPhase, setFlipPhase] = useState<'idle' | 'out' | 'in'>('idle');
+  const flipTimerRef = useRef<number | null>(null);
+  const flipSettleTimerRef = useRef<number | null>(null);
   const [gameMode, setGameMode] = useState<GameMode>('sandbox');
+  const [bossDenia, setBossDenia] = useState(false);
+  const [deniaDialogEvent, setDeniaDialogEvent] = useState<DeniaDialogEvent>('start');
+  const preMoveEvalRef = useRef<number | null>(null);
   const [aiDepth, setAiDepth] = useState(2);
   const [aiWhiteDepth, setAiWhiteDepth] = useState(2);
   const [aiBlackDepth, setAiBlackDepth] = useState(2);
@@ -92,7 +137,16 @@ function AppContent() {
   const [isChatLoading, setIsChatLoading] = useState(false);
   const [downloadingZip, setDownloadingZip] = useState(false);
 
-  // Chatbot API state
+  // Chatbot API & AI Coach state
+  const [coachId, setCoachId] = useState<CoachId>(() => {
+    try {
+      const saved = window.localStorage.getItem(COACH_STORAGE_KEY);
+      if (isValidCoachId(saved)) return saved;
+    } catch {
+      // Ignore storage access errors
+    }
+    return DEFAULT_COACH_ID;
+  });
   const [apiProvider, setApiProvider] = useState<ApiProvider>('gemini');
   const [apiModel, setApiModel] = useState('gemini-3.5-flash-lite');
   const [apiCustomUrl, setApiCustomUrl] = useState('https://api.groq.com/openai/v1/chat/completions');
@@ -156,11 +210,57 @@ function AppContent() {
   }, [isDark]);
 
   useEffect(() => {
+    if (templateId === DEFAULT_TEMPLATE_ID) {
+      document.documentElement.removeAttribute('data-template');
+    } else {
+      document.documentElement.setAttribute('data-template', templateId);
+    }
+    try {
+      window.localStorage.setItem(TEMPLATE_STORAGE_KEY, templateId);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [templateId]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(COACH_STORAGE_KEY, coachId);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [coachId]);
+
+  useEffect(() => {
     return () => {
       if (aiTimerRef.current) window.clearTimeout(aiTimerRef.current);
+      if (flipTimerRef.current) window.clearTimeout(flipTimerRef.current);
+      if (flipSettleTimerRef.current) window.clearTimeout(flipSettleTimerRef.current);
       chatAbortRef.current?.abort();
     };
   }, []);
+
+  const navigateTo = useCallback((next: AppView) => {
+    setView((prev) => {
+      if (prev === next) return prev;
+      setSlideDir(VIEW_ORDER[next] >= VIEW_ORDER[prev] ? 'forward' : 'back');
+      window.scrollTo({ top: 0, behavior: 'auto' });
+      return next;
+    });
+  }, []);
+
+  const handleFlipBoard = useCallback(() => {
+    if (flipPhase !== 'idle') return;
+    setFlipPhase('out');
+    if (flipTimerRef.current) window.clearTimeout(flipTimerRef.current);
+    if (flipSettleTimerRef.current) window.clearTimeout(flipSettleTimerRef.current);
+    flipTimerRef.current = window.setTimeout(() => {
+      setFlipped((f) => !f);
+      setFlipPhase('in');
+      flipSettleTimerRef.current = window.setTimeout(() => {
+        setFlipPhase('idle');
+      }, 240);
+    }, 190);
+  }, [flipPhase]);
 
   const bump = useCallback(() => setBoardVersion((v) => v + 1), []);
 
@@ -199,24 +299,34 @@ function AppContent() {
   void boardVersion;
 
   const statusText = useMemo(() => {
-    if (isChatLoading) return 'Menghubungi Chatbot API...';
-    if (isAiThinking) return 'Mesin lokal sedang menganalisis langkah terbaik...';
-    if (inCheckmate) return `SKAKMAT: ${turn === 'w' ? 'Hitam' : 'Putih'} menang.`;
-    if (inStalemate) return 'Permainan berakhir seri (Stalemate).';
-    if (inDraw) return 'Permainan berakhir seri (Remis).';
-    const side = turn === 'w' ? 'Putih' : 'Hitam';
-    return `Giliran ${side} melangkah${inCheck ? ' (Skak)' : '.'}`;
-  }, [isChatLoading, isAiThinking, inCheckmate, inStalemate, inDraw, turn, inCheck]);
+    if (isChatLoading) return t('statusContactingApi');
+    if (isAiThinking) {
+      return bossDenia && gameMode !== 'ai-vs-ai'
+        ? t('statusDeniaThinking')
+        : t('statusEngineThinking');
+    }
+    if (inCheckmate) {
+      const winner = turn === 'w' ? t('blackSide') : t('whiteSide');
+      return t('statusCheckmate', { winner });
+    }
+    if (inStalemate) return t('statusStalemate');
+    if (inDraw) return t('statusDraw');
+    const side = turn === 'w' ? t('whiteSide') : t('blackSide');
+    return inCheck ? t('statusCheck', { side }) : t('statusTurn', { side });
+  }, [isChatLoading, isAiThinking, bossDenia, gameMode, inCheckmate, inStalemate, inDraw, turn, inCheck, t]);
 
   // Ref mirroring latest state for async callbacks
   const stateRef = useRef({
     gameMode,
+    bossDenia,
     aiDepth,
     aiWhiteDepth,
     aiBlackDepth,
     aiVsAiRunning,
     aiVsAiDelayMs,
     autoChatReply,
+    coachId,
+    lang,
     apiProvider,
     apiModel,
     apiKey,
@@ -225,12 +335,15 @@ function AppContent() {
   });
   stateRef.current = {
     gameMode,
+    bossDenia,
     aiDepth,
     aiWhiteDepth,
     aiBlackDepth,
     aiVsAiRunning,
     aiVsAiDelayMs,
     autoChatReply,
+    coachId,
+    lang,
     apiProvider,
     apiModel,
     apiKey,
@@ -252,13 +365,25 @@ function AppContent() {
           : stateRef.current.aiBlackDepth
         : stateRef.current.aiDepth;
 
+    const isDeniaTurn =
+      stateRef.current.bossDenia &&
+      (stateRef.current.gameMode === 'ai-black' || stateRef.current.gameMode === 'ai-white');
+
     setIsAiThinking(true);
+    if (isDeniaTurn) setDeniaDialogEvent('thinking');
     window.setTimeout(() => {
       if (stateRef.current.gameMode === 'ai-vs-ai' && scheduleNextAi && !stateRef.current.aiVsAiRunning) {
         setIsAiThinking(false);
         return;
       }
-      const result = getBestAiMove(g.fen(), depthToUse);
+      const deniaRes = isDeniaTurn
+        ? getBestDeniaMove(g.fen(), { depth: DENIA_DEFAULT_DEPTH, maxMs: 1100, maxNodes: 45000 })
+        : null;
+      const result = isDeniaTurn
+        ? deniaRes
+          ? { move: deniaRes.move, score: deniaRes.scoreCp }
+          : null
+        : getBestAiMove(g.fen(), depthToUse);
       setIsAiThinking(false);
       if (!result) {
         setAiVsAiRunning(false);
@@ -268,7 +393,28 @@ function AppContent() {
       const mv = g.move(result.move);
       const side = mv.color === 'w' ? 'Putih' : 'Hitam';
       const capNote = mv.captured ? ` dan memakan ${PIECE_NAMES[mv.captured]}` : '';
-      logConsole(`Mesin lokal (${side}, Depth ${depthToUse}) memilih kode: ${mv.san}${capNote}.`, 'ai');
+      if (isDeniaTurn) {
+        const depthReached = deniaRes?.depthReached ?? DENIA_DEFAULT_DEPTH;
+        logConsole(`BOSS Denia (${side}, Depth ${depthReached}) memilih: ${mv.san}${capNote}.`, 'ai');
+        if (g.isCheckmate()) {
+          setDeniaDialogEvent('checkmate_denia');
+        } else if (g.isDraw() || g.isStalemate()) {
+          setDeniaDialogEvent('draw');
+        } else if (preMoveEvalRef.current !== null) {
+          const playerColor = stateRef.current.gameMode === 'ai-black' ? 'w' : 'b';
+          const afterEval = evaluateDeniaPosition(g.fen());
+          if (detectPlayerBlunder(preMoveEvalRef.current, afterEval, playerColor)) {
+            setDeniaDialogEvent('blunder');
+          } else {
+            setDeniaDialogEvent('start');
+          }
+          preMoveEvalRef.current = null;
+        } else {
+          setDeniaDialogEvent('start');
+        }
+      } else {
+        logConsole(`Mesin lokal (${side}, Depth ${depthToUse}) memilih kode: ${mv.san}${capNote}.`, 'ai');
+      }
 
       const token = nextIdRef.current++;
       setSelectedSquare(null);
@@ -296,7 +442,7 @@ function AppContent() {
           );
         }
       }, 260);
-    }, 60);
+    }, isDeniaTurn ? 85 : 60);
   }, [bump, logConsole]);
 
   const maybeTriggerAiTurn = useCallback(() => {
@@ -321,11 +467,11 @@ function AppContent() {
   }, [runLocalAiMove]);
 
   useEffect(() => {
-    if (gameMode === 'ai-vs-ai' && aiVsAiRunning && !isGameOver && !isAnimating && !isAiThinking) {
+    if (gameMode !== 'ai-vs-ai') return;
+    if (aiVsAiRunning && !isGameOver && !isAnimating && !isAiThinking) {
       if (aiTimerRef.current) window.clearTimeout(aiTimerRef.current);
       aiTimerRef.current = window.setTimeout(() => runLocalAiMove(true), 120);
-    }
-    if ((!aiVsAiRunning || gameMode !== 'ai-vs-ai') && aiTimerRef.current) {
+    } else if (!aiVsAiRunning && aiTimerRef.current) {
       window.clearTimeout(aiTimerRef.current);
     }
   }, [gameMode, aiVsAiRunning, isGameOver, isAnimating, isAiThinking, runLocalAiMove]);
@@ -337,26 +483,18 @@ function AppContent() {
       const cfg = stateRef.current;
 
       if (!cfg.apiModel.trim()) {
-        appendChat(
-          'error',
-          'Konfigurasi Belum Lengkap',
-          'Isi nama model terlebih dahulu pada Pengaturan Koneksi API.'
-        );
+        appendChat('error', t('chatErrorConfigTitle'), t('chatErrorConfigMsg'));
         return;
       }
       if (!cfg.apiKey.trim() && cfg.apiProvider !== 'gemini' && cfg.apiProvider !== 'custom') {
-        appendChat(
-          'error',
-          'API Key Kosong',
-          'Masukkan API Key untuk penyedia yang dipilih sebelum mengirim pesan.'
-        );
+        appendChat('error', t('chatErrorKeyTitle'), t('chatErrorKeyMsg'));
         setConfigExpanded(true);
         setRightTab('chat');
         return;
       }
 
       if (!isAutoTurn) {
-        appendChat('user', 'Anda', trimmed);
+        appendChat('user', t('chatYou'), trimmed);
       }
       apiHistoryRef.current.push({ role: 'user', content: trimmed });
       if (apiHistoryRef.current.length > 12) {
@@ -384,6 +522,8 @@ function AppContent() {
           fen: g.fen(),
           pgn: g.pgn(),
           legalMoves: g.moves(),
+          coachId: cfg.coachId,
+          lang: cfg.lang,
         });
 
         const rawReply = await callProviderApi({
@@ -415,7 +555,8 @@ function AppContent() {
           logConsole('Chatbot membatalkan langkah terakhir.', 'info');
         }
 
-        const providerLabel = `Chatbot ${cfg.apiProvider.toUpperCase()} (${cfg.apiModel.trim()})`;
+        const activeCoach = getCoachById(cfg.coachId);
+        const providerLabel = `${activeCoach.name} · ${cfg.apiModel.trim()}`;
         appendChat('assistant', providerLabel, parsed.reply, parsed.moves);
 
         setIsChatLoading(false);
@@ -433,8 +574,8 @@ function AppContent() {
             if (!mv) {
               appendChat(
                 'error',
-                'Peringatan Validasi Langkah',
-                `Langkah "${tok}" dari AI tidak legal di posisi ini dan dilewati.`
+                t('chatLegalWarnTitle'),
+                t('chatLegalWarnMsg', { move: tok })
               );
               bump();
               return;
@@ -458,11 +599,11 @@ function AppContent() {
       } catch (err: unknown) {
         apiHistoryRef.current.pop();
         if (err instanceof Error && err.name === 'AbortError') {
-          appendChat('error', 'Dibatalkan', 'Permintaan ke Chatbot API dibatalkan oleh pengguna.');
+          appendChat('error', t('chatAbortedTitle'), t('chatAbortedMsg'));
         } else {
           appendChat(
             'error',
-            'Gagal Menghubungi API',
+            t('chatFailedTitle'),
             err instanceof Error ? err.message : 'Terjadi kesalahan jaringan atau CORS.'
           );
         }
@@ -470,7 +611,7 @@ function AppContent() {
         chatAbortRef.current = null;
       }
     },
-    [appendChat, bump, logConsole]
+    [appendChat, bump, logConsole, t]
   );
 
   const executeAnimatedMove = useCallback(
@@ -502,21 +643,23 @@ function AppContent() {
           return;
         }
         const g = gameRef.current;
-        if (g.isGameOver()) return;
         const cfg = stateRef.current;
+        if (g.isGameOver()) {
+          if (cfg.bossDenia && source === 'human') {
+            setDeniaDialogEvent(g.isCheckmate() ? 'checkmate_player' : 'draw');
+          }
+          return;
+        }
         if (source === 'human' && cfg.gameMode === 'sandbox' && cfg.autoChatReply) {
           if (cfg.apiKey.trim() || cfg.apiProvider === 'gemini' || cfg.apiProvider === 'custom') {
-            void sendChatToApi(
-              `Saya baru menjalankan langkah ${mv.san}. Sekarang giliranmu: pilih 1 langkah legal di papan dan jelaskan singkat alasanmu!`,
-              true
-            );
+            void sendChatToApi(t('chatAutoPrompt', { move: mv.san }), true);
             return;
           }
         }
         maybeTriggerAiTurn();
       }, 250);
     },
-    [bump, logConsole, maybeTriggerAiTurn, sendChatToApi]
+    [bump, logConsole, maybeTriggerAiTurn, sendChatToApi, t]
   );
 
   const playSequence = useCallback(
@@ -555,6 +698,9 @@ function AppContent() {
     if (moves.some((m) => m.promotion)) {
       setPendingPromo({ from, to, color: g.turn() });
       return;
+    }
+    if (stateRef.current.bossDenia && (stateRef.current.gameMode === 'ai-black' || stateRef.current.gameMode === 'ai-white')) {
+      preMoveEvalRef.current = evaluateDeniaPosition(g.fen());
     }
     const mv = g.move({ from, to });
     if (mv) executeAnimatedMove(mv, false, 'human');
@@ -597,6 +743,8 @@ function AppContent() {
     setActiveAnim(null);
     setIsAnimating(false);
     setIsAiThinking(false);
+    preMoveEvalRef.current = null;
+    if (stateRef.current.bossDenia) setDeniaDialogEvent('start');
     bump();
     logConsole('Papan dikembalikan ke posisi awal.', 'info');
     if (stateRef.current.gameMode !== 'ai-vs-ai') {
@@ -690,10 +838,14 @@ function AppContent() {
     const cleaned = text.replace(/\d+\.+/g, ' ').trim();
     const tokens = cleaned.split(/[\s,]+/).filter(Boolean);
     if (tokens.length === 1) {
+      if (stateRef.current.bossDenia && (stateRef.current.gameMode === 'ai-black' || stateRef.current.gameMode === 'ai-white')) {
+        preMoveEvalRef.current = evaluateDeniaPosition(gameRef.current.fen());
+      }
       const mv = resolveSmartMove(gameRef.current, tokens[0]);
       if (mv) {
         executeAnimatedMove(mv, false, 'human');
       } else {
+        preMoveEvalRef.current = null;
         logConsole(explainInvalidCode(gameRef.current, tokens[0]), 'err');
       }
     } else if (tokens.length > 1) {
@@ -721,80 +873,46 @@ function AppContent() {
 
   return (
     <div className="min-h-screen bg-[var(--bg-page)] text-[var(--ink-main)]">
-      {/* 3-zone Top Navigation Bar */}
+      {/* Clean Top Bar (page switcher removed) */}
       <header className="sticky top-0 z-30 border-b border-[var(--border)] bg-[var(--bg-surface)]">
-        <div className="mx-auto flex h-16 max-w-[1220px] items-center justify-between gap-2 px-3 sm:gap-8 sm:px-6">
+        <div className="mx-auto flex h-16 max-w-[1220px] items-center justify-between gap-2 px-3 sm:gap-6 sm:px-6">
           <button
             type="button"
-            onClick={() => setView('hub')}
-            className="font-display shrink-0 whitespace-nowrap text-[15px] font-bold tracking-tight text-[var(--ink-main)] sm:text-xl"
+            onClick={() => navigateTo('hub')}
+            className="font-display shrink-0 whitespace-nowrap text-base font-bold tracking-tight text-[var(--ink-main)] sm:text-xl"
           >
             chess.js
           </button>
 
-          <nav className="flex items-center gap-2 text-xs font-medium sm:gap-6 sm:text-sm" aria-label="Navigasi utama">
-            <button
-              type="button"
-              onClick={() => setView('hub')}
-              className={`shrink-0 whitespace-nowrap border-b-2 py-1 transition-colors ${
-                view === 'hub'
-                  ? 'border-[var(--accent)] font-semibold text-[var(--ink-main)]'
-                  : 'border-transparent text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
-              }`}
-            >
-              Lobby
-            </button>
-            <button
-              type="button"
-              onClick={() => setView('simulator')}
-              className={`shrink-0 whitespace-nowrap border-b-2 py-1 transition-colors ${
-                view === 'simulator'
-                  ? 'border-[var(--accent)] font-semibold text-[var(--ink-main)]'
-                  : 'border-transparent text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
-              }`}
-            >
-              <span className="hidden sm:inline">Simulator</span>
-              <span className="sm:hidden">Sim</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setPvpStartTab('rooms');
-                setView('lobby');
-              }}
-              className={`shrink-0 whitespace-nowrap border-b-2 py-1 transition-colors ${
-                view === 'lobby'
-                  ? 'border-[var(--accent)] font-semibold text-[var(--ink-main)]'
-                  : 'border-transparent text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
-              }`}
-            >
-              <span className="hidden sm:inline">PvP Online</span>
-              <span className="sm:hidden">PvP</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setView('android')}
-              className={`shrink-0 whitespace-nowrap border-b-2 py-1 transition-colors ${
-                view === 'android'
-                  ? 'border-[var(--accent)] font-semibold text-[var(--ink-main)]'
-                  : 'border-transparent text-[var(--ink-muted)] hover:text-[var(--ink-main)]'
-              }`}
-            >
-              <span className="hidden sm:inline">Android</span>
-              <span className="sm:hidden">Kode</span>
-            </button>
-          </nav>
-
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+            <TemplateSwitcher value={templateId} onChange={setTemplateId} />
+
+            <select
+              value={lang}
+              onChange={(e) => setLang(e.target.value as LanguageCode)}
+              aria-label={t('langSelectLabel')}
+              className="min-h-[34px] shrink-0 rounded-lg border border-[var(--border)] bg-[var(--bg-page)] px-1.5 text-[11px] font-semibold text-[var(--ink-main)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)] sm:min-h-[40px] sm:px-2.5 sm:text-xs"
+            >
+              {LANGUAGES.map((l) => (
+                <option key={l.code} value={l.code}>
+                  {l.short} · {l.label}
+                </option>
+              ))}
+            </select>
+
             <button
               type="button"
               onClick={() => setAccountOpen(true)}
-              aria-label={user && profile ? `Akun ${profile.displayName} (${profile.elo} ELO)` : 'Masuk ke akun'}
-              className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--bg-page)] px-2 text-xs font-semibold text-[var(--ink-main)] transition-colors hover:bg-[var(--bg-inset)] sm:min-h-[40px] sm:px-3"
+              aria-label={user && profile ? `${profile.displayName} (${profile.elo} ELO)` : t('loginBtn')}
+              className="inline-flex min-h-[34px] min-w-[34px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--bg-page)] px-1.5 text-xs font-semibold text-[var(--ink-main)] transition-colors hover:bg-[var(--bg-inset)] sm:min-h-[40px] sm:px-3"
             >
               {user && profile ? (
                 <>
-                  {profile.photoURL ? (
+                  {getAvatarGlyph(profile.avatarId) ? (
+                    <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[var(--accent)] text-[11px] font-bold text-[var(--accent-fg)]">
+                      {getAvatarGlyph(profile.avatarId)}
+                    </span>
+                  ) : profile.photoURL ? (
                     <img
                       src={profile.photoURL}
                       alt={profile.displayName}
@@ -807,12 +925,12 @@ function AppContent() {
                     </span>
                   )}
                   <span className="hidden max-w-[90px] truncate md:inline">{profile.displayName}</span>
-                  <span className="hidden font-mono text-[var(--accent)] sm:inline">{profile.elo}</span>
+                  <span className="hidden font-mono text-[var(--accent)] tabular-nums sm:inline">{profile.elo}</span>
                 </>
               ) : (
                 <>
                   <User className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true" />
-                  <span className="hidden sm:inline">Masuk</span>
+                  <span className="hidden sm:inline">{t('loginBtn')}</span>
                 </>
               )}
             </button>
@@ -821,73 +939,106 @@ function AppContent() {
               type="button"
               onClick={handleHeaderDownload}
               disabled={downloadingZip}
-              aria-label="Unduh ZIP proyek Android"
-              className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-[var(--accent)] px-2.5 text-xs font-semibold text-[var(--accent-fg)] transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-60 sm:min-h-[40px] sm:px-4 sm:text-sm"
+              aria-label={t('zipLong')}
+              className="inline-flex min-h-[34px] min-w-[34px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-[var(--accent)] px-2 text-xs font-semibold text-[var(--accent-fg)] transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-60 sm:min-h-[40px] sm:px-4 sm:text-sm"
             >
               <Download className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true" />
-              <span className="hidden sm:inline">{downloadingZip ? 'Menyiapkan...' : 'Unduh ZIP'}</span>
-              <span className="sm:hidden">ZIP</span>
+              <span className="hidden sm:inline">{downloadingZip ? t('zipLoading') : t('zipLong')}</span>
             </button>
           </div>
         </div>
       </header>
 
-      <main className="mx-auto max-w-[1220px] px-4 py-6 sm:px-6 sm:py-8">
-        {view === 'hub' ? (
-          <LobbyHubView
-            androidFileCount={androidFiles.length}
-            onOpenSimulator={(presetMode) => {
-              if (presetMode) {
-                if (aiTimerRef.current) window.clearTimeout(aiTimerRef.current);
-                setGameMode(presetMode);
-                setAiVsAiRunning(false);
-                if (presetMode === 'ai-black' || presetMode === 'ai-white') {
-                  window.setTimeout(() => {
-                    if (!isHumanTurnForMode(presetMode, gameRef.current.turn())) {
-                      runLocalAiMove(false);
-                    }
-                  }, 120);
+      <main className="mx-auto max-w-[1220px] overflow-x-clip px-4 py-6 sm:px-6 sm:py-8">
+        <div
+          key={view}
+          className={slideDir === 'back' ? 'page-slide-left' : 'page-slide-right'}
+        >
+          {view !== 'hub' && (
+            <div className="mb-4">
+              <button
+                type="button"
+                onClick={() => navigateTo('hub')}
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-3 text-xs font-semibold text-[var(--ink-main)] transition-colors hover:bg-[var(--bg-inset)]"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                {t('backToLobby')}
+              </button>
+            </div>
+          )}
+
+          {view === 'hub' ? (
+            <LobbyHubView
+              androidFileCount={androidFiles.length}
+              onOpenSimulator={(presetMode, isDenia = false) => {
+                if (presetMode) {
+                  if (aiTimerRef.current) window.clearTimeout(aiTimerRef.current);
+                  setGameMode(presetMode);
+                  setBossDenia(isDenia);
+                  if (isDenia) setDeniaDialogEvent('start');
+                  setAiVsAiRunning(false);
+                  if (presetMode === 'ai-black' || presetMode === 'ai-white') {
+                    window.setTimeout(() => {
+                      if (!isHumanTurnForMode(presetMode, gameRef.current.turn())) {
+                        runLocalAiMove(false);
+                      }
+                    }, 120);
+                  }
                 }
-              }
-              setView('simulator');
-            }}
-            onOpenPvp={(tab = 'rooms') => {
-              setPvpStartTab(tab);
-              setView('lobby');
-            }}
-            onOpenAndroid={() => setView('android')}
-            onOpenAccount={() => setAccountOpen(true)}
-          />
-        ) : view === 'android' ? (
-          <AndroidProjectView files={androidFiles} />
-        ) : view === 'lobby' ? (
-          <LobbyView
-            initialRoomCode={initialRoomCode}
-            initialTab={pvpStartTab}
-            onOpenAccount={() => setAccountOpen(true)}
-          />
-        ) : (
-          <div className="space-y-6">
+                navigateTo('simulator');
+              }}
+              onOpenPvp={(tab = 'rooms') => {
+                setPvpStartTab(tab);
+                navigateTo('lobby');
+              }}
+              onOpenAndroid={() => navigateTo('android')}
+              onOpenAccount={() => setAccountOpen(true)}
+            />
+          ) : view === 'android' ? (
+            <AndroidProjectView files={androidFiles} />
+          ) : view === 'lobby' ? (
+            <LobbyView
+              initialRoomCode={initialRoomCode}
+              initialTab={pvpStartTab}
+              onOpenAccount={() => setAccountOpen(true)}
+            />
+          ) : (
+            <div className="space-y-6">
             {/* Compact workspace toolbar */}
             <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[var(--border)] pb-5">
               <div>
                 <h1 className="font-display text-2xl font-bold tracking-tight text-[var(--ink-main)] sm:text-3xl">
-                  Papan Catur &amp; Pendamping AI
+                  {t('simTitle')}
                 </h1>
                 <p className="mt-1 text-sm text-[var(--ink-muted)]">
-                  Pratinjau interaktif dari aplikasi Android Kotlin &amp; Jetpack Compose ({androidFiles.length} file siap diunduh).
+                  {t('simSubtitle', { count: androidFiles.length })}
                 </p>
               </div>
 
               <div className="flex flex-wrap items-end gap-2">
                 <label className="flex flex-col gap-1">
-                  <span className="text-[11px] font-semibold text-[var(--ink-muted)]">Mode</span>
+                  <span className="text-[11px] font-semibold text-[var(--ink-muted)]">{t('modeLabel')}</span>
                   <select
-                    value={gameMode}
+                    value={
+                      bossDenia && gameMode === 'ai-black'
+                        ? 'denia-black'
+                        : bossDenia && gameMode === 'ai-white'
+                          ? 'denia-white'
+                          : gameMode
+                    }
                     disabled={isAnimating}
                     onChange={(e) => {
-                      const nextMode = e.target.value as GameMode;
+                      const val = e.target.value;
                       if (aiTimerRef.current) window.clearTimeout(aiTimerRef.current);
+                      const isDenia = val === 'denia-black' || val === 'denia-white';
+                      const nextMode: GameMode =
+                        val === 'denia-black'
+                          ? 'ai-black'
+                          : val === 'denia-white'
+                            ? 'ai-white'
+                            : (val as GameMode);
+                      setBossDenia(isDenia);
+                      if (isDenia) setDeniaDialogEvent('start');
                       setGameMode(nextMode);
                       setAiVsAiRunning(false);
                       if (nextMode === 'ai-black' || nextMode === 'ai-white') {
@@ -900,16 +1051,18 @@ function AppContent() {
                     }}
                     className="min-h-[40px] rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--ink-main)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)] disabled:opacity-50"
                   >
-                    <option value="sandbox">Simulasi Bebas</option>
-                    <option value="ai-black">Lawan Mesin (Putih)</option>
-                    <option value="ai-white">Lawan Mesin (Hitam)</option>
-                    <option value="ai-vs-ai">AI vs AI</option>
+                    <option value="sandbox">{t('modeSandbox')}</option>
+                    <option value="ai-black">{t('modeAiBlack')}</option>
+                    <option value="ai-white">{t('modeAiWhite')}</option>
+                    <option value="denia-black">{t('modeDeniaBlack')}</option>
+                    <option value="denia-white">{t('modeDeniaWhite')}</option>
+                    <option value="ai-vs-ai">{t('modeAiVsAi')}</option>
                   </select>
                 </label>
 
-                {gameMode !== 'ai-vs-ai' && (
+                {gameMode !== 'ai-vs-ai' && !bossDenia && (
                   <label className="flex flex-col gap-1">
-                    <span className="text-[11px] font-semibold text-[var(--ink-muted)]">Depth</span>
+                    <span className="text-[11px] font-semibold text-[var(--ink-muted)]">{t('depthLabel')}</span>
                     <select
                       value={aiDepth}
                       disabled={isBusy}
@@ -926,7 +1079,7 @@ function AppContent() {
                 <button
                   type="button"
                   onClick={() => setIsDark((v) => !v)}
-                  aria-label={isDark ? 'Ganti ke tema terang' : 'Ganti ke tema gelap'}
+                  aria-label={isDark ? t('themeLight') : t('themeDark')}
                   aria-pressed={isDark}
                   className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-2.5 text-[var(--ink-main)] hover:bg-[var(--bg-inset)]"
                 >
@@ -934,42 +1087,69 @@ function AppContent() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setFlipped((f) => !f)}
-                  disabled={isAnimating}
-                  aria-label="Putar papan"
+                  onClick={handleFlipBoard}
+                  disabled={isAnimating || flipPhase !== 'idle'}
+                  aria-label={t('flipBtn')}
                   className="inline-flex min-h-[40px] items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-3 text-xs font-semibold text-[var(--ink-main)] hover:bg-[var(--bg-inset)] disabled:opacity-50"
                 >
-                  <ArrowUpDown className="h-3.5 w-3.5" aria-hidden="true" />
-                  Putar
+                  <ArrowUpDown className={`h-3.5 w-3.5 transition-transform duration-300 ${flipped ? 'rotate-180' : ''}`} aria-hidden="true" />
+                  {t('flipBtn')}
                 </button>
                 <button
                   type="button"
                   onClick={handleUndo}
                   disabled={isBusy || history.length === 0}
-                  aria-label="Undo langkah terakhir"
+                  aria-label={t('undoBtn')}
                   className="inline-flex min-h-[40px] items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-3 text-xs font-semibold text-[var(--ink-main)] hover:bg-[var(--bg-inset)] disabled:opacity-50"
                 >
                   <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  Undo
+                  {t('undoBtn')}
                 </button>
                 <button
                   type="button"
                   onClick={handleReset}
-                  aria-label="Reset papan"
+                  aria-label={t('resetBtn')}
                   className="inline-flex min-h-[40px] items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--err)] bg-[var(--bg-surface)] px-3 text-xs font-semibold text-[var(--err)] hover:bg-[var(--err-soft)]"
                 >
                   <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                  Reset
+                  {t('resetBtn')}
                 </button>
               </div>
             </div>
+
+            {bossDenia && (gameMode === 'ai-black' || gameMode === 'ai-white') && (
+              <div
+                role="region"
+                aria-label={t('deniaTitle')}
+                className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-[#8b1e2d]/40 bg-[var(--bg-surface)] px-4 py-3.5"
+              >
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="font-mono font-bold tracking-wide text-[#8b1e2d] dark:text-[#f87171]">
+                      {t('deniaBadge')}
+                    </span>
+                    <span className="text-[var(--ink-muted)]">·</span>
+                    <span className="font-semibold text-[var(--ink-main)]">{t('deniaTitle')}</span>
+                    <span className="text-[var(--ink-muted)]">· {t('deniaSub')}</span>
+                  </div>
+                  <p className="text-sm leading-relaxed text-[var(--ink-main)]">
+                    “{getDeniaDialog(isAiThinking ? 'thinking' : deniaDialogEvent, lang)}”
+                  </p>
+                </div>
+                {isAiThinking && (
+                  <span className="shrink-0 font-mono text-xs font-semibold text-[var(--accent)]">
+                    {t('deniaThinkingTag')}
+                  </span>
+                )}
+              </div>
+            )}
 
             {gameMode === 'ai-vs-ai' && (
               <div className="flex flex-wrap items-end justify-between gap-3 rounded-xl border border-[var(--border)] bg-[var(--bg-surface)] px-4 py-3">
                 <div className="flex flex-wrap items-end gap-3">
                   <label className="flex flex-col gap-1">
                     <span className="text-[11px] font-semibold text-[var(--ink-muted)]">
-                      AI Putih
+                      {t('aiWhiteLabel')}
                     </span>
                     <select
                       value={aiWhiteDepth}
@@ -984,7 +1164,7 @@ function AppContent() {
 
                   <label className="flex flex-col gap-1">
                     <span className="text-[11px] font-semibold text-[var(--ink-muted)]">
-                      AI Hitam
+                      {t('aiBlackLabel')}
                     </span>
                     <select
                       value={aiBlackDepth}
@@ -999,16 +1179,16 @@ function AppContent() {
 
                   <label className="flex flex-col gap-1">
                     <span className="text-[11px] font-semibold text-[var(--ink-muted)]">
-                      Kecepatan
+                      {t('speedLabel')}
                     </span>
                     <select
                       value={aiVsAiDelayMs}
                       onChange={(e) => setAiVsAiDelayMs(Number(e.target.value))}
                       className="min-h-[38px] rounded-lg border border-[var(--border)] bg-[var(--bg-page)] px-2.5 text-xs font-medium text-[var(--ink-main)]"
                     >
-                      <option value={1200}>Lambat (1.2d)</option>
-                      <option value={650}>Normal (0.65d)</option>
-                      <option value={250}>Cepat (0.25d)</option>
+                      <option value={1200}>{t('speedSlow')}</option>
+                      <option value={650}>{t('speedNormal')}</option>
+                      <option value={250}>{t('speedFast')}</option>
                     </select>
                   </label>
                 </div>
@@ -1027,12 +1207,12 @@ function AppContent() {
                     {aiVsAiRunning ? (
                       <>
                         <Pause className="h-3.5 w-3.5" aria-hidden="true" />
-                        Jeda Duel AI
+                        {t('pauseDuel')}
                       </>
                     ) : (
                       <>
                         <Play className="h-3.5 w-3.5" aria-hidden="true" />
-                        Mulai Duel AI
+                        {t('startDuel')}
                       </>
                     )}
                   </button>
@@ -1044,24 +1224,34 @@ function AppContent() {
             <div className="grid grid-cols-1 items-start gap-7 lg:grid-cols-[minmax(0,532px)_minmax(0,1fr)]">
               {/* Left: Chess board stage */}
               <section aria-label="Papan catur dan batang evaluasi" className="lg:sticky lg:top-24">
-                <ChessBoard
-                  board={board}
-                  turn={turn}
-                  flipped={flipped}
-                  gameMode={gameMode}
-                  selectedSquare={selectedSquare}
-                  legalTargets={legalTargets}
-                  lastMove={lastMove}
-                  inCheck={inCheck}
-                  isGameOver={isGameOver}
-                  isBusy={isBusy}
-                  isHumanTurn={isHumanTurn}
-                  evalLabel={evalLabel}
-                  evalPercent={evalPercent}
-                  activeAnimation={activeAnim}
-                  onSquareClick={handleSquareClick}
-                  onPieceDrop={attemptBoardMove}
-                />
+                <div
+                  className={
+                    flipPhase === 'out'
+                      ? 'board-flip-out'
+                      : flipPhase === 'in'
+                        ? 'board-flip-in'
+                        : ''
+                  }
+                >
+                  <ChessBoard
+                    board={board}
+                    turn={turn}
+                    flipped={flipped}
+                    gameMode={gameMode}
+                    selectedSquare={selectedSquare}
+                    legalTargets={legalTargets}
+                    lastMove={lastMove}
+                    inCheck={inCheck}
+                    isGameOver={isGameOver}
+                    isBusy={isBusy}
+                    isHumanTurn={isHumanTurn}
+                    evalLabel={evalLabel}
+                    evalPercent={evalPercent}
+                    activeAnimation={activeAnim}
+                    onSquareClick={handleSquareClick}
+                    onPieceDrop={attemptBoardMove}
+                  />
+                </div>
               </section>
 
               {/* Right: Status + tabbed panels matching Android bottom navigation */}
@@ -1091,9 +1281,9 @@ function AppContent() {
                 >
                   {(
                     [
-                      ['chat', 'Chatbot API'],
-                      ['code', 'Kode & Mesin'],
-                      ['scoresheet', 'Buku Skor'],
+                      ['chat', t('tabChat')],
+                      ['code', t('tabCode')],
+                      ['scoresheet', t('tabScoresheet')],
                     ] as const
                   ).map(([id, label]) => (
                     <button
@@ -1116,6 +1306,7 @@ function AppContent() {
                 <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-surface)] p-5">
                   {rightTab === 'chat' && (
                     <ChatbotPanel
+                      coachId={coachId}
                       provider={apiProvider}
                       model={apiModel}
                       apiKey={apiKey}
@@ -1126,6 +1317,7 @@ function AppContent() {
                       isChatLoading={isChatLoading}
                       isBusy={isBusy}
                       messages={chatMessages}
+                      onCoachChange={setCoachId}
                       onProviderChange={(p) => {
                         setApiProvider(p);
                         const meta = PROVIDERS.find((item) => item.id === p);
@@ -1171,18 +1363,19 @@ function AppContent() {
               </section>
             </div>
           </div>
-        )}
+          )}
+        </div>
       </main>
 
       <footer className="mt-10 border-t border-[var(--border)] bg-[var(--bg-surface)]">
         <div className="mx-auto flex max-w-[1220px] flex-wrap items-center justify-between gap-2 px-4 py-4 text-xs text-[var(--ink-muted)] sm:px-6">
-          <span>chess.js · Web Simulator &amp; Proyek Android Kotlin + Jetpack Compose</span>
+          <span>{t('footerText')}</span>
           <button
             type="button"
-            onClick={() => setView('android')}
+            onClick={() => navigateTo('android')}
             className="font-semibold text-[var(--ink-main)] underline-offset-4 hover:underline"
           >
-            Lihat {androidFiles.length} file Kotlin &amp; Compose
+            {t('footerLink', { count: androidFiles.length })}
           </button>
         </div>
       </footer>

@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, Eye, EyeOff, Send, Square, Trash2 } from 'lucide-react';
 import { MODEL_OPTIONS_BY_PROVIDER, PROVIDERS, type ApiProvider } from '../lib/chatbotApi';
+import { COACHES, getCoachById, type CoachId } from '../lib/coaches';
+import { useLanguage } from '../contexts/LanguageContext';
 
 const CUSTOM_MODEL_VALUE = '__custom__';
 
@@ -13,6 +15,7 @@ export interface UiChatMessage {
 }
 
 interface ChatbotPanelProps {
+  coachId: CoachId;
   provider: ApiProvider;
   model: string;
   apiKey: string;
@@ -23,6 +26,7 @@ interface ChatbotPanelProps {
   isChatLoading: boolean;
   isBusy: boolean;
   messages: UiChatMessage[];
+  onCoachChange: (coachId: CoachId) => void;
   onProviderChange: (p: ApiProvider) => void;
   onModelChange: (m: string) => void;
   onKeyChange: (k: string) => void;
@@ -35,22 +39,8 @@ interface ChatbotPanelProps {
   onClearChat: () => void;
 }
 
-const SHORTCUTS = [
-  {
-    label: 'Suruh AI Jalan',
-    prompt: 'Jalan 1 langkah terbaik untuk giliran sekarang dan jelaskan alasan singkatnya.',
-  },
-  {
-    label: 'Analisa Posisi',
-    prompt: 'Analisa posisi papan saat ini: siapa lebih unggul dan apa ancaman utamanya?',
-  },
-  {
-    label: 'Demo Caro-Kann',
-    prompt: 'Reset papan lalu mainkan pembukaan Caro-Kann 1. e4 c6 2. d4 d5 dan jelaskan ide utamanya.',
-  },
-];
-
 export function ChatbotPanel({
+  coachId,
   provider,
   model,
   apiKey,
@@ -61,6 +51,7 @@ export function ChatbotPanel({
   isChatLoading,
   isBusy,
   messages,
+  onCoachChange,
   onProviderChange,
   onModelChange,
   onKeyChange,
@@ -72,14 +63,22 @@ export function ChatbotPanel({
   onAbort,
   onClearChat,
 }: ChatbotPanelProps) {
+  const { lang, t } = useLanguage();
   const [input, setInput] = useState('');
   const [showKey, setShowKey] = useState(false);
   const [customModelMode, setCustomModelMode] = useState(false);
   const logRef = useRef<HTMLDivElement>(null);
 
+  const activeCoach = getCoachById(coachId);
   const modelOptions = MODEL_OPTIONS_BY_PROVIDER[provider];
   const isPresetModel = modelOptions.some((opt) => opt.id === model);
   const showCustomModelInput = customModelMode || (model.length > 0 && !isPresetModel);
+
+  const shortcuts = [
+    { label: t('shortcutBestMove'), prompt: t('shortcutBestMovePrompt') },
+    { label: t('shortcutAnalyze'), prompt: t('shortcutAnalyzePrompt') },
+    { label: t('shortcutCaro'), prompt: t('shortcutCaroPrompt') },
+  ];
 
   useEffect(() => {
     if (logRef.current) {
@@ -99,7 +98,7 @@ export function ChatbotPanel({
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-2">
         <h2 className="font-display text-lg font-semibold text-[var(--ink-main)]">
-          Chatbot Catur via API
+          {t('chatTitle')}
         </h2>
         <button
           type="button"
@@ -108,8 +107,37 @@ export function ChatbotPanel({
           className="inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-3 text-xs font-semibold text-[var(--ink-main)] transition-colors hover:bg-[var(--bg-inset)] disabled:opacity-50"
         >
           <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-          Bersihkan
+          {t('chatClear')}
         </button>
+      </div>
+
+      {/* Coach selector */}
+      <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-page)] p-3.5">
+        <label className="flex flex-col gap-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-[var(--ink-muted)]">
+              {t('chatCoachLabel')}
+            </span>
+            <span className="text-[11px] font-semibold text-[var(--accent)]">
+              {activeCoach.titleTag}
+            </span>
+          </div>
+          <select
+            value={coachId}
+            onChange={(e) => onCoachChange(e.target.value as CoachId)}
+            aria-label={t('chatCoachLabel')}
+            className="min-h-[42px] rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-3 text-sm font-medium text-[var(--ink-main)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
+          >
+            {COACHES.map((coach) => (
+              <option key={coach.id} value={coach.id}>
+                {coach.name} · {coach.titleTag}
+              </option>
+            ))}
+          </select>
+        </label>
+        <p className="mt-2 text-xs leading-relaxed text-[var(--ink-muted)]">
+          {activeCoach.tagline[lang]}
+        </p>
       </div>
 
       {/* Collapsible BYOK settings */}
@@ -120,7 +148,7 @@ export function ChatbotPanel({
           aria-expanded={configExpanded}
           className="flex min-h-[44px] w-full items-center justify-between px-3.5 py-2.5 text-left text-sm font-semibold text-[var(--ink-main)]"
         >
-          <span>{provider === 'gemini' ? 'Pengaturan Koneksi API' : 'Pengaturan Koneksi API (BYOK)'}</span>
+          <span>{provider === 'gemini' ? t('chatConfigTitle') : t('chatConfigByok')}</span>
           {configExpanded ? (
             <ChevronUp className="h-4 w-4 text-[var(--ink-muted)]" aria-hidden="true" />
           ) : (
@@ -131,7 +159,9 @@ export function ChatbotPanel({
         {configExpanded && (
           <div className="grid grid-cols-1 gap-3 border-t border-[var(--border)] p-3.5 sm:grid-cols-2">
             <label className="flex flex-col gap-1">
-              <span className="text-xs font-semibold text-[var(--ink-muted)]">Penyedia API</span>
+              <span className="text-xs font-semibold text-[var(--ink-muted)]">
+                {t('chatProviderLabel')}
+              </span>
               <select
                 value={provider}
                 onChange={(e) => {
@@ -149,7 +179,9 @@ export function ChatbotPanel({
             </label>
 
             <label className="flex flex-col gap-1">
-              <span className="text-xs font-semibold text-[var(--ink-muted)]">Model AI</span>
+              <span className="text-xs font-semibold text-[var(--ink-muted)]">
+                {t('chatModelLabel')}
+              </span>
               <select
                 value={showCustomModelInput ? CUSTOM_MODEL_VALUE : model}
                 onChange={(e) => {
@@ -168,18 +200,20 @@ export function ChatbotPanel({
                     {opt.label}
                   </option>
                 ))}
-                <option value={CUSTOM_MODEL_VALUE}>Model kustom (ketik manual)...</option>
+                <option value={CUSTOM_MODEL_VALUE}>{t('chatCustomModelOption')}</option>
               </select>
             </label>
 
             {showCustomModelInput && (
               <label className="flex flex-col gap-1 sm:col-span-2">
-                <span className="text-xs font-semibold text-[var(--ink-muted)]">Nama Model Kustom</span>
+                <span className="text-xs font-semibold text-[var(--ink-muted)]">
+                  {t('chatCustomModelLabel')}
+                </span>
                 <input
                   type="text"
                   value={model}
                   onChange={(e) => onModelChange(e.target.value)}
-                  placeholder={`Contoh: ${modelOptions[0]?.id ?? 'gemini-3.5-flash-lite'}`}
+                  placeholder={`e.g. ${modelOptions[0]?.id ?? 'gemini-3.5-flash-lite'}`}
                   className="min-h-[44px] rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-3 font-mono text-sm text-[var(--ink-main)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
                 />
               </label>
@@ -188,7 +222,7 @@ export function ChatbotPanel({
             {provider === 'custom' && (
               <label className="flex flex-col gap-1 sm:col-span-2">
                 <span className="text-xs font-semibold text-[var(--ink-muted)]">
-                  URL Endpoint Chat Completions
+                  {t('chatCustomEndpointLabel')}
                 </span>
                 <input
                   type="url"
@@ -203,7 +237,7 @@ export function ChatbotPanel({
             {provider !== 'gemini' ? (
               <div className="flex flex-col gap-1 sm:col-span-2">
                 <label htmlFor="byok-api-key" className="text-xs font-semibold text-[var(--ink-muted)]">
-                  API Key ({provider === 'openai' ? 'OpenAI' : provider === 'claude' ? 'Claude' : 'Opsional untuk Custom'})
+                  {t('chatApiKeyLabel')} ({provider === 'openai' ? 'OpenAI' : provider === 'claude' ? 'Claude' : t('chatOptionalKey')})
                 </label>
                 <div className="flex gap-2">
                   <input
@@ -213,19 +247,19 @@ export function ChatbotPanel({
                     onChange={(e) => onKeyChange(e.target.value)}
                     placeholder={
                       provider === 'openai'
-                        ? 'Tempel API Key OpenAI (sk-...)'
+                        ? t('chatKeyPlaceholderOpenAi')
                         : provider === 'claude'
-                          ? 'Tempel API Key Anthropic (sk-ant-...)'
-                          : 'Tempel API Key jika endpoint membutuhkannya'
+                          ? t('chatKeyPlaceholderClaude')
+                          : t('chatKeyPlaceholderCustom')
                     }
                     autoComplete="off"
-                    className="min-h-[44px] flex-1 min-w-0 rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-3 text-sm text-[var(--ink-main)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
+                    className="min-h-[44px] min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-3 text-sm text-[var(--ink-main)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
                   />
                   <button
                     type="button"
                     onClick={() => setShowKey((v) => !v)}
                     aria-pressed={showKey}
-                    aria-label={showKey ? 'Sembunyikan API Key' : 'Lihat API Key'}
+                    aria-label={showKey ? t('chatHideKey') : t('chatShowKey')}
                     className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] text-[var(--ink-main)] hover:bg-[var(--bg-page)]"
                   >
                     {showKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
@@ -236,10 +270,10 @@ export function ChatbotPanel({
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-3 py-2.5 sm:col-span-2">
                 <div className="min-w-0">
                   <div className="text-xs font-semibold text-[var(--ink-main)]">
-                    Koneksi API Gemini aktif lewat server
+                    {t('chatGeminiActiveTitle')}
                   </div>
                   <p className="text-[11px] leading-snug text-[var(--ink-muted)]">
-                    Siap dipakai langsung. Untuk memasukkan API Key pribadi, pilih OpenAI, Claude, atau Custom.
+                    {t('chatGeminiActiveDesc')}
                   </p>
                 </div>
                 <button
@@ -250,7 +284,7 @@ export function ChatbotPanel({
                   }}
                   className="inline-flex min-h-[36px] shrink-0 items-center whitespace-nowrap rounded-lg border border-[var(--border-strong)] bg-[var(--bg-inset)] px-2.5 text-xs font-semibold text-[var(--ink-main)] hover:bg-[var(--bg-page)]"
                 >
-                  Pakai API Key Sendiri
+                  {t('chatUseOwnKey')}
                 </button>
               </div>
             )}
@@ -263,7 +297,7 @@ export function ChatbotPanel({
                   onChange={(e) => onAutoReplyChange(e.target.checked)}
                   className="h-4 w-4 shrink-0 accent-[var(--accent)]"
                 />
-                <span>Auto-balas langkah saya di papan via Chatbot API</span>
+                <span>{t('chatAutoReply')}</span>
               </label>
               {provider !== 'gemini' && (
                 <label className="flex min-h-[36px] cursor-pointer items-center gap-2.5 text-xs text-[var(--ink-main)]">
@@ -273,15 +307,13 @@ export function ChatbotPanel({
                     onChange={(e) => onRememberKeyChange(e.target.checked)}
                     className="h-4 w-4 shrink-0 accent-[var(--accent)]"
                   />
-                  <span>Simpan kunci sementara selama tab ini terbuka (sessionStorage)</span>
+                  <span>{t('chatRememberKey')}</span>
                 </label>
               )}
             </div>
 
             <p className="text-xs leading-relaxed text-[var(--ink-muted)] sm:col-span-2">
-              {provider === 'gemini'
-                ? 'Permintaan Google Gemini diproses otomatis melalui server aplikasi.'
-                : 'Permintaan dikirim langsung dari browser ke API pilihan Anda tanpa server perantara.'}
+              {provider === 'gemini' ? t('chatGeminiNote') : t('chatByokNote')}
             </p>
           </div>
         )}
@@ -295,9 +327,7 @@ export function ChatbotPanel({
       >
         {messages.length === 0 ? (
           <p className="my-auto py-3 text-center text-xs leading-relaxed text-[var(--ink-muted)] sm:text-sm">
-            {provider === 'gemini'
-              ? 'Kirim pesan seperti \u201cJalan dengan e4\u201d, \u201cBalas dengan c6 dan jelaskan Caro-Kann\u201d, atau \u201cAnalisa posisi sekarang\u201d.'
-              : 'Masukkan API Key di atas, lalu kirim pesan seperti \u201cJalan dengan e4\u201d, \u201cBalas dengan c6 dan jelaskan Caro-Kann\u201d, atau \u201cAnalisa posisi sekarang\u201d.'}
+            {provider === 'gemini' ? t('chatEmptyGemini') : t('chatEmptyByok')}
           </p>
         ) : (
           messages.map((msg) => (
@@ -315,7 +345,7 @@ export function ChatbotPanel({
               <div className="whitespace-pre-wrap leading-relaxed">{msg.text}</div>
               {msg.executedMoves && msg.executedMoves.length > 0 && (
                 <div className="mt-1.5 font-mono text-xs font-semibold text-[var(--ok)]">
-                  Dijalankan di papan: {msg.executedMoves.join(' ')}
+                  {t('chatExecutedMoves')} {msg.executedMoves.join(' ')}
                 </div>
               )}
             </div>
@@ -329,10 +359,10 @@ export function ChatbotPanel({
           type="text"
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          placeholder="Contoh: Jalankan c6 lalu jelaskan rencananya..."
-          aria-label="Pesan ke Chatbot API"
+          placeholder={t('chatPlaceholder')}
+          aria-label={t('chatInputAria')}
           autoComplete="off"
-          className="min-h-[44px] flex-1 min-w-0 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-page)] px-3 text-sm text-[var(--ink-main)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
+          className="min-h-[44px] min-w-0 flex-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-page)] px-3 text-sm text-[var(--ink-main)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
         />
         {isChatLoading ? (
           <button
@@ -341,7 +371,7 @@ export function ChatbotPanel({
             className="inline-flex min-h-[44px] items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--err)] bg-[var(--bg-surface)] px-4 text-sm font-semibold text-[var(--err)] hover:bg-[var(--err-soft)]"
           >
             <Square className="h-3.5 w-3.5" aria-hidden="true" />
-            Batalkan
+            {t('chatCancel')}
           </button>
         ) : (
           <button
@@ -350,13 +380,13 @@ export function ChatbotPanel({
             className="inline-flex min-h-[44px] items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-[var(--accent)] px-4 text-sm font-semibold text-[var(--accent-fg)] transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-50"
           >
             <Send className="h-3.5 w-3.5" aria-hidden="true" />
-            Kirim ke API
+            {t('chatSend')}
           </button>
         )}
       </form>
 
       <div className="flex flex-wrap gap-2">
-        {SHORTCUTS.map((sc) => (
+        {shortcuts.map((sc) => (
           <button
             key={sc.label}
             type="button"

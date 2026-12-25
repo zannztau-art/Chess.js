@@ -52,6 +52,46 @@
           "enum": ["Pemula", "Amatir", "Menengah", "Mahir", "Kandidat Master", "Master Klub"],
           "description": "Computed rank tier label based on current ELO."
         },
+        "bio": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Optional short player bio up to 120 characters."
+        },
+        "avatarId": {
+          "type": "string",
+          "enum": ["none", "king", "queen", "rook", "bishop", "knight", "pawn", "denia"],
+          "description": "Optional preset avatar identifier."
+        },
+        "playstyleTag": {
+          "type": "string",
+          "enum": ["balanced", "aggressive", "positional", "tactical", "solid", "curious"],
+          "description": "Optional player playstyle tag."
+        },
+        "accentTheme": {
+          "type": "string",
+          "enum": ["club-green", "classic-amber", "strategy-blue", "boss-crimson", "slate-mono"],
+          "description": "Optional UI accent theme preference."
+        },
+        "bulletElo": {
+          "type": "number",
+          "description": "Bullet time-control ELO rating bounded between 100 and 3500."
+        },
+        "blitzElo": {
+          "type": "number",
+          "description": "Blitz time-control ELO rating bounded between 100 and 3500."
+        },
+        "rapidElo": {
+          "type": "number",
+          "description": "Rapid time-control ELO rating bounded between 100 and 3500."
+        },
+        "currentStreak": {
+          "type": "number",
+          "description": "Active consecutive rated win streak."
+        },
+        "bestStreak": {
+          "type": "number",
+          "description": "Highest achieved consecutive rated win streak."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",

@@ -13,10 +13,25 @@ import { auth, formatQuotaErrorMessage, googleProvider, isQuotaExceededError } f
 import {
   buildGuestFallbackProfile,
   ensurePlayerProfile,
+  sanitizeAccentTheme,
+  sanitizeAvatarId,
+  sanitizeBio,
   sanitizeDisplayName,
+  sanitizePlaystyleTag,
   updatePlayerProfileInfo,
+  type AccentThemeId,
+  type AvatarPresetId,
   type PlayerProfile,
+  type PlaystyleTag,
 } from '../lib/profileService';
+
+export interface SaveProfilePayload {
+  displayName: string;
+  bio?: string;
+  avatarId?: AvatarPresetId;
+  playstyleTag?: PlaystyleTag;
+  accentTheme?: AccentThemeId;
+}
 
 interface AuthContextValue {
   authReady: boolean;
@@ -31,7 +46,7 @@ interface AuthContextValue {
   signUpWithEmail: (displayName: string, email: string, password: string) => Promise<boolean>;
   resendVerificationEmail: () => Promise<boolean>;
   signOutUser: () => Promise<void>;
-  saveProfileInfo: (displayName: string) => Promise<boolean>;
+  saveProfileInfo: (updates: string | SaveProfilePayload) => Promise<boolean>;
   refreshProfile: () => Promise<void>;
   setLocalProfile: (next: PlayerProfile) => void;
 }
@@ -136,6 +151,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return unsub;
   }, [loadProfileForUser]);
 
+  useEffect(() => {
+    const theme = profile?.accentTheme ?? 'club-green';
+    if (theme === 'club-green') {
+      document.documentElement.removeAttribute('data-accent');
+    } else {
+      document.documentElement.setAttribute('data-accent', theme);
+    }
+  }, [profile?.accentTheme]);
+
   const clearAuthError = useCallback(() => {
     setAuthError('');
     setNeedsEmailProviderSetup(false);
@@ -231,10 +255,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [loadProfileForUser]);
 
   const saveProfileInfo = useCallback(
-    async (displayName: string) => {
+    async (updates: string | SaveProfilePayload) => {
       if (!auth.currentUser) return false;
       clearAuthError();
-      const safeName = sanitizeDisplayName(displayName, '');
+      const input: SaveProfilePayload =
+        typeof updates === 'string' ? { displayName: updates } : updates;
+      const safeName = sanitizeDisplayName(input.displayName, '');
       if (!safeName) {
         setAuthError('Nama tampilan tidak boleh kosong.');
         return false;
@@ -243,20 +269,57 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setAuthError('Verifikasi email Anda terlebih dahulu sebelum menyimpan perubahan profil.');
         return false;
       }
+      const nextBio = input.bio !== undefined ? sanitizeBio(input.bio) : (profile?.bio ?? '');
+      const nextAvatar =
+        input.avatarId !== undefined ? sanitizeAvatarId(input.avatarId) : (profile?.avatarId ?? 'none');
+      const nextPlaystyle =
+        input.playstyleTag !== undefined
+          ? sanitizePlaystyleTag(input.playstyleTag)
+          : (profile?.playstyleTag ?? 'balanced');
+      const nextAccent =
+        input.accentTheme !== undefined
+          ? sanitizeAccentTheme(input.accentTheme)
+          : (profile?.accentTheme ?? 'club-green');
+
       try {
-        await updateProfileInfoAndSync(auth.currentUser, safeName, profile?.photoURL || '');
-        setProfile((prev) => (prev ? { ...prev, displayName: safeName } : prev));
+        await updateProfileInfoAndSync(auth.currentUser, {
+          displayName: safeName,
+          photoURL: profile?.photoURL || '',
+          bio: nextBio,
+          avatarId: nextAvatar,
+          playstyleTag: nextPlaystyle,
+          accentTheme: nextAccent,
+        });
+        setProfile((prev) =>
+          prev
+            ? {
+                ...prev,
+                displayName: safeName,
+                bio: nextBio,
+                avatarId: nextAvatar,
+                playstyleTag: nextPlaystyle,
+                accentTheme: nextAccent,
+              }
+            : prev
+        );
         return true;
       } catch (err) {
         if (isQuotaExceededError(err)) {
           setAuthError(formatQuotaErrorMessage());
         } else {
-          setAuthError('Gagal menyimpan nama profil. Silakan coba lagi.');
+          setAuthError('Gagal menyimpan perubahan profil. Silakan coba lagi.');
         }
         return false;
       }
     },
-    [clearAuthError, profile?.photoURL]
+    [
+      clearAuthError,
+      profile?.photoURL,
+      profile?.bio,
+      profile?.avatarId,
+      profile?.playstyleTag,
+      profile?.accentTheme,
+    ]
   );
 
   return (
@@ -284,9 +347,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 }
 
-async function updateProfileInfoAndSync(user: User, displayName: string, photoURL: string) {
-  await updatePlayerProfileInfo(user.uid, { displayName, photoURL });
-  await updateProfile(user, { displayName });
+async function updateProfileInfoAndSync(
+  user: User,
+  payload: {
+    displayName: string;
+    photoURL: string;
+    bio: string;
+    avatarId: AvatarPresetId;
+    playstyleTag: PlaystyleTag;
+    accentTheme: AccentThemeId;
+  }
+) {
+  await updatePlayerProfileInfo(user.uid, payload);
+  await updateProfile(user, { displayName: payload.displayName });
 }
 
 export function useAuth(): AuthContextValue {
