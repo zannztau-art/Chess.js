@@ -37,7 +37,7 @@ import {
   TIME_CONTROL_LABELS,
   type TimeControl,
 } from '../lib/elo';
-import { getBestDeniaMove } from '../lib/deniaEngine';
+import { getAutoPlayBudget, getBestDeniaMoveAsync } from '../lib/deniaEngine';
 import { getOpeningCategoryColor, matchOpeningFromHistory } from '../lib/openingBook';
 import { classifyPlayedMove, type MoveClassification } from '../lib/moveClassifier';
 import { formatQuotaErrorMessage, isQuotaExceededError } from '../lib/firebase';
@@ -124,6 +124,24 @@ type LobbyTab = 'rooms' | 'leaderboard' | 'history';
 type RoomRightTab = 'chat' | 'scoresheet';
 type RatedFilter = 'all' | 'rated' | 'casual';
 type TimeFilter = 'all' | TimeControl;
+type ClockPresetId = 'unlimited' | '1+0' | '3+2' | '10+0' | 'stopwatch';
+
+const CLOCK_PRESETS: Record<ClockPresetId, { baseMs: number; incMs: number; countUp: boolean }> = {
+  unlimited: { baseMs: 0, incMs: 0, countUp: false },
+  '1+0': { baseMs: 60_000, incMs: 0, countUp: false },
+  '3+2': { baseMs: 180_000, incMs: 2_000, countUp: false },
+  '10+0': { baseMs: 600_000, incMs: 0, countUp: false },
+  stopwatch: { baseMs: 0, incMs: 0, countUp: true },
+};
+
+function formatClockMs(ms: number, preset: ClockPresetId): string {
+  if (preset === 'unlimited') return '∞';
+  const clamped = Math.max(0, ms);
+  const totalSec = preset === 'stopwatch' ? Math.floor(clamped / 1000) : Math.ceil(clamped / 1000);
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
 
 export function LobbyView({
   initialRoomCode,
@@ -223,10 +241,34 @@ export function LobbyView({
   const sendMoveRef = useRef<(from: Square, to: Square, promotion?: PieceSymbol) => void>(() => {});
   const autoPlayEnabledRef = useRef(autoPlayEnabled);
   autoPlayEnabledRef.current = autoPlayEnabled;
+  const autoPlayDelayMsRef = useRef(autoPlayDelayMs);
+  autoPlayDelayMsRef.current = autoPlayDelayMs;
   const autoPlayDepthRef = useRef(autoPlayDepth);
   autoPlayDepthRef.current = autoPlayDepth;
   const canUseAutoPlayRef = useRef(canUseAutoPlay);
   canUseAutoPlayRef.current = canUseAutoPlay;
+  const onToggleAutoPlayRef = useRef(onToggleAutoPlay);
+  onToggleAutoPlayRef.current = onToggleAutoPlay;
+
+  // Chess Clock / Stopwatch state (default: unlimited)
+  const [clockPreset, setClockPreset] = useState<ClockPresetId>('unlimited');
+  const [whiteClockMs, setWhiteClockMs] = useState(0);
+  const [blackClockMs, setBlackClockMs] = useState(0);
+  const [timeoutWinner, setTimeoutWinner] = useState<'w' | 'b' | null>(null);
+  const clockLastTickRef = useRef<number>(Date.now());
+  const prevClockPlyRef = useRef<number>(0);
+  const prevClockRoomKeyRef = useRef<string>('');
+  const timeoutHandledRef = useRef<boolean>(false);
+
+  const resetPvpClocks = useCallback((preset: ClockPresetId = clockPreset) => {
+    const cfg = CLOCK_PRESETS[preset];
+    setWhiteClockMs(cfg.baseMs);
+    setBlackClockMs(cfg.baseMs);
+    setTimeoutWinner(null);
+    timeoutHandledRef.current = false;
+    clockLastTickRef.current = Date.now();
+    prevClockPlyRef.current = activeRoomRef.current?.history.length ?? 0;
+  }, [clockPreset]);
 
   const cancelPvpAutoPlay = useCallback(() => {
     pvpAutoReqIdRef.current++;
@@ -784,7 +826,7 @@ export function LobbyView({
       const depth = botElo < 1100 ? 1 : botElo < 1450 ? 2 : botElo < 1850 ? 3 : 4;
       setBotThinking(true);
       if (botTimerRef.current) window.clearTimeout(botTimerRef.current);
-      botTimerRef.current = window.setTimeout(() => {
+      botTimerRef.current = window.setTimeout(async () => {
         if (!mountedRef.current || !botGameRef.current || botGameRef.current.isGameOver()) {
           setBotThinking(false);
           return;
@@ -792,13 +834,18 @@ export function LobbyView({
         const gameInst = botGameRef.current;
         const fenBefore = gameInst.fen();
         const historyBefore = gameInst.history();
-        const deniaRes = getBestDeniaMove(fenBefore, {
+        const deniaRes = await getBestDeniaMoveAsync(fenBefore, {
           depth,
-          maxMs: botElo >= 1850 ? 900 : 450,
-          maxNodes: botElo >= 1850 ? 35000 : 12000,
+          maxMs: botElo >= 1850 ? 600 : 350,
+          maxNodes: botElo >= 1850 ? 32000 : 12000,
           history: historyBefore,
           useOpeningBook: true,
+          shouldAbort: () => !mountedRef.current || !botGameRef.current || botGameRef.current.isGameOver(),
         });
+        if (!mountedRef.current || !botGameRef.current || botGameRef.current.isGameOver()) {
+          setBotThinking(false);
+          return;
+        }
         setBotThinking(false);
         if (!deniaRes) return;
         const mv = gameInst.move(deniaRes.move);
@@ -1002,6 +1049,7 @@ export function LobbyView({
     setLegalTargets([]);
     setMatchSaveNote('');
     prevHistoryLenRef.current = 0;
+    resetPvpClocks();
     try {
       sessionStorage.removeItem(SESSION_ROOM_KEY);
     } catch {
@@ -1112,7 +1160,7 @@ export function LobbyView({
     setPvpAutoThinking(true);
     if (pvpAutoTimerRef.current) window.clearTimeout(pvpAutoTimerRef.current);
 
-    pvpAutoTimerRef.current = window.setTimeout(() => {
+    pvpAutoTimerRef.current = window.setTimeout(async () => {
       pvpAutoTimerRef.current = null;
       if (reqId !== pvpAutoReqIdRef.current || !mountedRef.current || !canUseAutoPlayRef.current) {
         if (reqId === pvpAutoReqIdRef.current) {
@@ -1127,23 +1175,135 @@ export function LobbyView({
         setPvpAutoThinking(false);
         return;
       }
-      const depth = autoPlayDepthRef.current;
-      const maxMs = depth >= 6 ? 2600 : depth === 5 ? 1900 : depth === 4 ? 1200 : 700;
-      const maxNodes = depth >= 6 ? 180000 : depth === 5 ? 115000 : depth === 4 ? 65000 : 35000;
-      const res = getBestDeniaMove(latestRoom.fen, {
-        depth,
-        maxMs,
-        maxNodes,
+      const budget = getAutoPlayBudget(autoPlayDelayMsRef.current, autoPlayDepthRef.current);
+      const res = await getBestDeniaMoveAsync(latestRoom.fen, {
+        depth: budget.targetDepth,
+        maxMs: budget.maxMs,
+        maxNodes: budget.maxNodes,
         history: latestRoom.history,
         useOpeningBook: true,
+        shouldAbort: () =>
+          reqId !== pvpAutoReqIdRef.current ||
+          !mountedRef.current ||
+          !canUseAutoPlayRef.current ||
+          !autoPlayEnabledRef.current,
       });
       if (reqId !== pvpAutoReqIdRef.current || !mountedRef.current) return;
       pvpAutoThinkingRef.current = false;
       setPvpAutoThinking(false);
       if (!res) return;
       sendMoveRef.current(res.move.from, res.move.to, res.move.promotion);
-    }, 35);
+    }, 25);
   }, [seat, botThinking, isBoardFlipping]);
+
+  // Reset PvP clocks whenever room or gameNumber changes
+  useEffect(() => {
+    const key = activeRoom ? `${activeRoom.id}#${activeRoom.gameNumber}` : '';
+    if (key !== prevClockRoomKeyRef.current) {
+      prevClockRoomKeyRef.current = key;
+      resetPvpClocks(clockPreset);
+    }
+  }, [activeRoom?.id, activeRoom?.gameNumber, clockPreset, resetPvpClocks]);
+
+  // Apply increment when a PvP move completes
+  useEffect(() => {
+    if (!activeRoom) return;
+    const len = activeRoom.history.length;
+    const cfg = CLOCK_PRESETS[clockPreset];
+    if (len > prevClockPlyRef.current && len > 0 && clockPreset !== 'unlimited' && !cfg.countUp && cfg.incMs > 0) {
+      const movedSide = activeRoom.turn === 'w' ? 'b' : 'w';
+      if (movedSide === 'w') setWhiteClockMs((v) => v + cfg.incMs);
+      else setBlackClockMs((v) => v + cfg.incMs);
+    }
+    prevClockPlyRef.current = len;
+    clockLastTickRef.current = Date.now();
+  }, [activeRoom?.history.length, activeRoom?.turn, clockPreset]);
+
+  // Drift-free PvP Chess Clock / Stopwatch ticker
+  useEffect(() => {
+    if (
+      !activeRoom ||
+      activeRoom.status !== 'playing' ||
+      timeoutWinner ||
+      clockPreset === 'unlimited' ||
+      activeRoom.history.length === 0
+    ) {
+      return;
+    }
+    clockLastTickRef.current = Date.now();
+    const cfg = CLOCK_PRESETS[clockPreset];
+    const sideToTick = activeRoom.turn;
+    const id = window.setInterval(() => {
+      const now = Date.now();
+      const elapsed = now - clockLastTickRef.current;
+      clockLastTickRef.current = now;
+      if (elapsed <= 0) return;
+      if (cfg.countUp) {
+        if (sideToTick === 'w') setWhiteClockMs((v) => v + elapsed);
+        else setBlackClockMs((v) => v + elapsed);
+      } else if (sideToTick === 'w') {
+        setWhiteClockMs((prev) => {
+          const next = Math.max(0, prev - elapsed);
+          if (next === 0 && prev > 0) setTimeoutWinner('b');
+          return next;
+        });
+      } else {
+        setBlackClockMs((prev) => {
+          const next = Math.max(0, prev - elapsed);
+          if (next === 0 && prev > 0) setTimeoutWinner('w');
+          return next;
+        });
+      }
+    }, 250);
+    return () => window.clearInterval(id);
+  }, [activeRoom?.status, activeRoom?.turn, activeRoom?.history.length, timeoutWinner, clockPreset]);
+
+  // Handle PvP auto-timeout cleanly
+  useEffect(() => {
+    if (!timeoutWinner || timeoutHandledRef.current) return;
+    timeoutHandledRef.current = true;
+    cancelPvpAutoPlay();
+    onToggleAutoPlayRef.current?.(false);
+    if (botTimerRef.current) window.clearTimeout(botTimerRef.current);
+    setBotThinking(false);
+
+    const roomNow = activeRoomRef.current;
+    if (!roomNow || roomNow.status !== 'playing') return;
+    const winnerLabel = timeoutWinner === 'w' ? t('whiteSide') : t('blackSide');
+    const timeoutText = t('clockTimeoutWin', { winner: winnerLabel });
+
+    if (isBotMatch && (seat === 'w' || seat === 'b')) {
+      let eloSummary: PublicRoomState['eloSummary'] = null;
+      if (roomNow.rated && roomNow.players.w && roomNow.players.b) {
+        const eloRes = calculateEloChange({
+          whiteElo: roomNow.players.w.elo,
+          blackElo: roomNow.players.b.elo,
+          outcome: timeoutWinner,
+          whiteGames: seat === 'w' ? profileRef.current?.gamesPlayed ?? 0 : 15,
+          blackGames: seat === 'b' ? profileRef.current?.gamesPlayed ?? 0 : 15,
+        });
+        eloSummary = {
+          whiteBefore: roomNow.players.w.elo,
+          whiteAfter: eloRes.whiteNew,
+          whiteDelta: eloRes.whiteDelta,
+          blackBefore: roomNow.players.b.elo,
+          blackAfter: eloRes.blackNew,
+          blackDelta: eloRes.blackDelta,
+        };
+      }
+      setActiveRoom({
+        ...roomNow,
+        status: 'finished',
+        winner: timeoutWinner,
+        resultText: timeoutText,
+        eloSummary,
+      });
+    } else if (userRef.current?.uid && (seat === 'w' || seat === 'b') && seat !== timeoutWinner) {
+      void resignPvpRoom({ roomId: roomNow.id, uid: userRef.current.uid }).catch(() => {
+        // Ignore if room already closed/finished concurrently
+      });
+    }
+  }, [timeoutWinner, cancelPvpAutoPlay, isBotMatch, seat, t]);
 
   // Execute PvP Auto-Play strictly on admin's own turn
   useEffect(() => {
@@ -1243,6 +1403,7 @@ export function LobbyView({
     setErrorBanner('');
     setMatchSaveNote('');
     prevHistoryLenRef.current = 0;
+    resetPvpClocks();
 
     if (isBotMatch && (seat === 'w' || seat === 'b')) {
       if (botTimerRef.current) window.clearTimeout(botTimerRef.current);
@@ -2239,6 +2400,74 @@ export function LobbyView({
                   hintKey="autoPlayPvpHint"
                 />
               )}
+
+              {/* PvP Chess Clock / Stopwatch */}
+              <div className="space-y-2 rounded-xl border border-[var(--border)] bg-[var(--bg-surface)] p-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[var(--ink-muted)]">
+                    <Clock className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
+                    {t('clockLabel')}
+                  </span>
+                  <select
+                    aria-label={t('clockLabel')}
+                    value={clockPreset}
+                    onChange={(e) => {
+                      const next = e.target.value as ClockPresetId;
+                      setClockPreset(next);
+                      resetPvpClocks(next);
+                    }}
+                    className="min-h-[32px] rounded-md border border-[var(--border)] bg-[var(--bg-page)] px-2 text-[11px] font-semibold text-[var(--ink-main)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
+                  >
+                    <option value="unlimited">{t('clockUnlimited')}</option>
+                    <option value="1+0">{t('clockBullet')}</option>
+                    <option value="3+2">{t('clockBlitz')}</option>
+                    <option value="10+0">{t('clockRapid')}</option>
+                    <option value="stopwatch">{t('clockStopwatch')}</option>
+                  </select>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  {(['b', 'w'] as const).map((side) => {
+                    const ms = side === 'w' ? whiteClockMs : blackClockMs;
+                    const isActive =
+                      clockPreset !== 'unlimited' &&
+                      activeRoom.status === 'playing' &&
+                      !timeoutWinner &&
+                      activeRoom.turn === side;
+                    const isLow =
+                      clockPreset !== 'unlimited' &&
+                      !CLOCK_PRESETS[clockPreset].countUp &&
+                      ms < 30_000;
+                    const label = side === 'w' ? t('whiteSide') : t('blackSide');
+                    return (
+                      <div
+                        key={side}
+                        className={`flex items-center justify-between rounded-lg border px-3 py-1.5 transition-colors ${
+                          isLow
+                            ? 'border-[var(--err)] bg-[var(--err-soft)] text-[var(--err)]'
+                            : isActive
+                              ? 'border-[var(--accent)] bg-[var(--accent)]/10 text-[var(--ink-main)]'
+                              : 'border-[var(--border)] bg-[var(--bg-page)] text-[var(--ink-muted)]'
+                        }`}
+                      >
+                        <div className="flex min-w-0 items-center gap-1.5 text-[11px] font-semibold">
+                          <span
+                            aria-hidden="true"
+                            className={`h-2.5 w-2.5 shrink-0 rounded-full border ${
+                              side === 'w'
+                                ? 'border-neutral-400 bg-white'
+                                : 'border-neutral-600 bg-neutral-900'
+                            }`}
+                          />
+                          <span className="truncate">{label}</span>
+                        </div>
+                        <span className="font-mono text-sm font-bold tabular-nums">
+                          {formatClockMs(ms, clockPreset)}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
 
               <FlipBoardStage flipped={flipped} onFlippingChange={setIsBoardFlipping}>
                 {(displayFlipped, isFlipping) => (

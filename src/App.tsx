@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Chess, type Move, type PieceSymbol, type Square } from 'chess.js';
-import { ArrowLeft, ArrowUpDown, BookOpen, Megaphone, Moon, Pause, Play, RotateCcw, Shield, Sun, Undo2, User, Volume2, VolumeX, X } from 'lucide-react';
+import { ArrowLeft, ArrowUpDown, BookOpen, Clock, Megaphone, Moon, Pause, Play, RotateCcw, Shield, Sun, Undo2, User, Volume2, VolumeX, X } from 'lucide-react';
 import {
   evalToPercentage,
   evaluateBoard,
@@ -38,7 +38,8 @@ import {
   DENIA_DEFAULT_DEPTH,
   detectPlayerBlunder,
   evaluateDeniaPosition,
-  getBestDeniaMove,
+  getAutoPlayBudget,
+  getBestDeniaMoveAsync,
   getDeniaDialog,
   isEndgamePosition,
   pickRandomPlaystyle,
@@ -91,6 +92,25 @@ const VIEW_ORDER: Record<AppView, number> = {
 
 const SESSION_KEY = 'klub_catur_api_cfg';
 
+type ClockPresetId = 'unlimited' | '1+0' | '3+2' | '10+0' | 'stopwatch';
+
+const CLOCK_PRESETS: Record<ClockPresetId, { baseMs: number; incMs: number; countUp: boolean }> = {
+  unlimited: { baseMs: 0, incMs: 0, countUp: false },
+  '1+0': { baseMs: 60_000, incMs: 0, countUp: false },
+  '3+2': { baseMs: 180_000, incMs: 2_000, countUp: false },
+  '10+0': { baseMs: 600_000, incMs: 0, countUp: false },
+  stopwatch: { baseMs: 0, incMs: 0, countUp: true },
+};
+
+function formatClockMs(ms: number, preset: ClockPresetId): string {
+  if (preset === 'unlimited') return '∞';
+  const clamped = Math.max(0, ms);
+  const totalSec = preset === 'stopwatch' ? Math.floor(clamped / 1000) : Math.ceil(clamped / 1000);
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
 export default function App() {
   return (
     <ErrorBoundary>
@@ -118,12 +138,15 @@ function AppContent() {
   const animTimerRef = useRef<number | null>(null);
   const engineReqIdRef = useRef(0);
   const isAiThinkingRef = useRef(false);
+  const isCalculatingRef = useRef(false);
   const chatAbortRef = useRef<AbortController | null>(null);
   const apiHistoryRef = useRef<ApiTurnMessage[]>([]);
   const classifyTokenRef = useRef(0);
   const autoPlayTimerRef = useRef<number | null>(null);
   const deniaLastSwitchPlyRef = useRef(0);
   const deniaLastEvalRef = useRef<number | null>(null);
+  const clockLastTickRef = useRef<number>(Date.now());
+  const prevClockPlyRef = useRef<number>(0);
 
   const initialRoomCode = useMemo(() => {
     try {
@@ -171,6 +194,12 @@ function AppContent() {
     }
     return 4;
   });
+
+  // Chess Clock / Stopwatch state (default: unlimited)
+  const [clockPreset, setClockPreset] = useState<ClockPresetId>('unlimited');
+  const [whiteClockMs, setWhiteClockMs] = useState(0);
+  const [blackClockMs, setBlackClockMs] = useState(0);
+  const [timeoutWinner, setTimeoutWinner] = useState<'w' | 'b' | null>(null);
 
   // Dismissed announcement text tracker (automatically resets when admin changes or clears the text)
   const [dismissedAnnouncement, setDismissedAnnouncement] = useState<string>(() => {
@@ -304,6 +333,7 @@ function AppContent() {
   const cancelPendingEngine = useCallback(() => {
     engineReqIdRef.current++;
     isAiThinkingRef.current = false;
+    isCalculatingRef.current = false;
     if (aiTimerRef.current) {
       window.clearTimeout(aiTimerRef.current);
       aiTimerRef.current = null;
@@ -402,7 +432,7 @@ function AppContent() {
   const inCheckmate = game.isCheckmate();
   const inStalemate = game.isStalemate();
   const inDraw = game.isDraw();
-  const isGameOver = game.isGameOver();
+  const isGameOver = game.isGameOver() || timeoutWinner !== null;
   const openingMatch = matchOpeningFromHistory(history);
   const rawEval = evaluateBoard(game);
   const evalLabel = formatEvalLabel(rawEval);
@@ -414,6 +444,77 @@ function AppContent() {
   const fen = game.fen();
   const lastMoveBadge = history.length > 0 ? (moveQualities[history.length - 1] ?? null) : null;
   void boardVersion;
+
+  const resetClocks = useCallback((preset: ClockPresetId = clockPreset) => {
+    const cfg = CLOCK_PRESETS[preset];
+    setWhiteClockMs(cfg.baseMs);
+    setBlackClockMs(cfg.baseMs);
+    setTimeoutWinner(null);
+    clockLastTickRef.current = Date.now();
+    prevClockPlyRef.current = gameRef.current.history().length;
+  }, [clockPreset]);
+
+  // Apply clock increment when a move completes
+  useEffect(() => {
+    const cfg = CLOCK_PRESETS[clockPreset];
+    if (history.length > prevClockPlyRef.current && history.length > 0 && clockPreset !== 'unlimited' && !cfg.countUp && cfg.incMs > 0) {
+      const movedSide = turn === 'w' ? 'b' : 'w';
+      if (movedSide === 'w') setWhiteClockMs((v) => v + cfg.incMs);
+      else setBlackClockMs((v) => v + cfg.incMs);
+    }
+    prevClockPlyRef.current = history.length;
+    clockLastTickRef.current = Date.now();
+  }, [history.length, turn, clockPreset]);
+
+  // Drift-free Chess Clock / Stopwatch ticker
+  useEffect(() => {
+    if (view !== 'simulator' || clockPreset === 'unlimited' || isGameOver || history.length === 0) {
+      return;
+    }
+    clockLastTickRef.current = Date.now();
+    const cfg = CLOCK_PRESETS[clockPreset];
+    const id = window.setInterval(() => {
+      const now = Date.now();
+      const elapsed = now - clockLastTickRef.current;
+      clockLastTickRef.current = now;
+      if (elapsed <= 0) return;
+
+      if (cfg.countUp) {
+        if (turn === 'w') setWhiteClockMs((v) => v + elapsed);
+        else setBlackClockMs((v) => v + elapsed);
+      } else if (turn === 'w') {
+        setWhiteClockMs((prev) => {
+          const next = Math.max(0, prev - elapsed);
+          if (next === 0 && prev > 0) {
+            setTimeoutWinner('b');
+          }
+          return next;
+        });
+      } else {
+        setBlackClockMs((prev) => {
+          const next = Math.max(0, prev - elapsed);
+          if (next === 0 && prev > 0) {
+            setTimeoutWinner('w');
+          }
+          return next;
+        });
+      }
+    }, 250);
+    return () => window.clearInterval(id);
+  }, [view, clockPreset, isGameOver, history.length, turn]);
+
+  // Stop engine & Auto-Play cleanly when countdown hits 00:00
+  useEffect(() => {
+    if (!timeoutWinner) return;
+    cancelPendingEngine();
+    setAiVsAiRunning(false);
+    setAutoPlayEnabled(false);
+    setIsAiThinking(false);
+    setIsAnimating(false);
+    setActiveAnim(null);
+    const winnerLabel = timeoutWinner === 'w' ? t('whiteSide') : t('blackSide');
+    logConsole(t('clockTimeoutWin', { winner: winnerLabel }), 'info');
+  }, [timeoutWinner, cancelPendingEngine, logConsole, t]);
 
   const [outcomeOpen, setOutcomeOpen] = useState(false);
   const prevGameOverRef = useRef(false);
@@ -428,14 +529,18 @@ function AppContent() {
   }, [isGameOver]);
 
   const simOutcomeKind: MatchOutcomeKind = useMemo(() => {
-    if (!inCheckmate) return 'draw';
-    const winnerSide = turn === 'w' ? 'b' : 'w';
+    const winnerSide = timeoutWinner ?? (inCheckmate ? (turn === 'w' ? 'b' : 'w') : null);
+    if (!winnerSide) return 'draw';
     if (gameMode === 'ai-black') return winnerSide === 'w' ? 'win' : 'loss';
     if (gameMode === 'ai-white') return winnerSide === 'b' ? 'win' : 'loss';
     return winnerSide === 'w' ? 'white_win' : 'black_win';
-  }, [inCheckmate, turn, gameMode]);
+  }, [timeoutWinner, inCheckmate, turn, gameMode]);
 
   const statusText = useMemo(() => {
+    if (timeoutWinner) {
+      const winner = timeoutWinner === 'w' ? t('whiteSide') : t('blackSide');
+      return t('clockTimeoutWin', { winner });
+    }
     if (isChatLoading) return t('statusContactingApi');
     if (isAiThinking) {
       return bossDenia && gameMode !== 'ai-vs-ai'
@@ -450,7 +555,7 @@ function AppContent() {
     if (inDraw) return t('statusDraw');
     const side = turn === 'w' ? t('whiteSide') : t('blackSide');
     return inCheck ? t('statusCheck', { side }) : t('statusTurn', { side });
-  }, [isChatLoading, isAiThinking, bossDenia, gameMode, inCheckmate, inStalemate, inDraw, turn, inCheck, t]);
+  }, [timeoutWinner, isChatLoading, isAiThinking, bossDenia, gameMode, inCheckmate, inStalemate, inDraw, turn, inCheck, t]);
 
   // Ref mirroring latest state for async callbacks
   const stateRef = useRef({
@@ -504,6 +609,7 @@ function AppContent() {
     const plyIndex = historyAfter.length - 1;
     if (plyIndex < 0) return;
     const epoch = classifyTokenRef.current;
+    const isFastAuto = stateRef.current.autoPlayEnabled;
     window.setTimeout(() => {
       if (epoch !== classifyTokenRef.current) return;
       try {
@@ -511,14 +617,14 @@ function AppContent() {
           fenBefore,
           playedSan,
           historyAfter,
-          depth: 3,
+          depth: isFastAuto ? 2 : 3,
         });
         if (epoch !== classifyTokenRef.current) return;
         setMoveQualities((prev) => ({ ...prev, [plyIndex]: result }));
       } catch {
         // Ignore transient classification error
       }
-    }, 30);
+    }, isFastAuto ? 180 : 30);
   }, []);
 
   const runLocalAiMove = useCallback((scheduleNextAi = false, allowSandbox = false) => {
@@ -527,7 +633,7 @@ function AppContent() {
       setAiVsAiRunning(false);
       return;
     }
-    if (isAiThinkingRef.current) return;
+    if (isAiThinkingRef.current || isCalculatingRef.current) return;
     const modeNow = stateRef.current.gameMode;
     if (!allowSandbox && modeNow !== 'ai-vs-ai' && isHumanTurnForMode(modeNow, g.turn())) {
       return;
@@ -549,25 +655,29 @@ function AppContent() {
     setIsAiThinking(true);
     if (isDeniaTurn) setDeniaDialogEvent('thinking');
     if (aiTimerRef.current) window.clearTimeout(aiTimerRef.current);
-    aiTimerRef.current = window.setTimeout(() => {
+    aiTimerRef.current = window.setTimeout(async () => {
       aiTimerRef.current = null;
       if (reqId !== engineReqIdRef.current) return;
       if (g.isGameOver()) {
         isAiThinkingRef.current = false;
+        isCalculatingRef.current = false;
         setIsAiThinking(false);
         setAiVsAiRunning(false);
         return;
       }
       if (stateRef.current.gameMode === 'ai-vs-ai' && scheduleNextAi && !stateRef.current.aiVsAiRunning) {
         isAiThinkingRef.current = false;
+        isCalculatingRef.current = false;
         setIsAiThinking(false);
         return;
       }
       if (!allowSandbox && stateRef.current.gameMode !== 'ai-vs-ai' && isHumanTurnForMode(stateRef.current.gameMode, g.turn())) {
         isAiThinkingRef.current = false;
+        isCalculatingRef.current = false;
         setIsAiThinking(false);
         return;
       }
+      isCalculatingRef.current = true;
 
       const fenBefore = g.fen();
       const historyBefore = g.history();
@@ -597,14 +707,15 @@ function AppContent() {
       }
 
       const deniaRes = isDeniaTurn
-        ? getBestDeniaMove(fenBefore, {
+        ? await getBestDeniaMoveAsync(fenBefore, {
             depth: DENIA_DEFAULT_DEPTH,
-            maxMs: 1350,
-            maxNodes: 75000,
+            maxMs: 800,
+            maxNodes: 55000,
             style: activeStyle,
             history: historyBefore,
             preferredOpeningId: stateRef.current.deniaOpeningId,
             useOpeningBook: true,
+            shouldAbort: () => reqId !== engineReqIdRef.current,
           })
         : null;
       const result = isDeniaTurn
@@ -615,6 +726,7 @@ function AppContent() {
 
       if (reqId !== engineReqIdRef.current) return;
       isAiThinkingRef.current = false;
+      isCalculatingRef.current = false;
       setIsAiThinking(false);
       if (!result) {
         setAiVsAiRunning(false);
@@ -721,39 +833,41 @@ function AppContent() {
     }
   }, [gameMode, aiVsAiRunning, isGameOver, isAnimating, isAiThinking, runLocalAiMove]);
 
-  // Admin-only single-step best move via Denia engine
+  // Admin-only single-step best move via non-blocking Denia engine
   const handleStepBestMove = useCallback(() => {
     if (!stateRef.current.isAdmin) return;
     const g = gameRef.current;
-    if (g.isGameOver() || stateRef.current.isBusy || isAiThinkingRef.current) return;
+    if (g.isGameOver() || stateRef.current.isBusy || isAiThinkingRef.current || isCalculatingRef.current) return;
     const fenBefore = g.fen();
     const historyBefore = g.history();
     const reqId = ++engineReqIdRef.current;
     isAiThinkingRef.current = true;
+    isCalculatingRef.current = true;
     setIsAiThinking(true);
     if (autoPlayTimerRef.current) window.clearTimeout(autoPlayTimerRef.current);
-    autoPlayTimerRef.current = window.setTimeout(() => {
+    autoPlayTimerRef.current = window.setTimeout(async () => {
       autoPlayTimerRef.current = null;
       if (reqId !== engineReqIdRef.current || !stateRef.current.isAdmin || g.isGameOver()) {
         if (reqId === engineReqIdRef.current) {
           isAiThinkingRef.current = false;
+          isCalculatingRef.current = false;
           setIsAiThinking(false);
         }
         return;
       }
-      const depth = stateRef.current.autoPlayDepth;
-      const maxMs = depth >= 6 ? 2600 : depth === 5 ? 1900 : depth === 4 ? 1200 : 700;
-      const maxNodes = depth >= 6 ? 180000 : depth === 5 ? 115000 : depth === 4 ? 65000 : 35000;
-      const deniaRes = getBestDeniaMove(fenBefore, {
-        depth,
-        maxMs,
-        maxNodes,
+      const budget = getAutoPlayBudget(stateRef.current.autoPlayDelayMs, stateRef.current.autoPlayDepth);
+      const deniaRes = await getBestDeniaMoveAsync(fenBefore, {
+        depth: budget.targetDepth,
+        maxMs: budget.maxMs,
+        maxNodes: budget.maxNodes,
         style: stateRef.current.deniaPlaystyle,
         history: historyBefore,
         useOpeningBook: true,
+        shouldAbort: () => reqId !== engineReqIdRef.current || !stateRef.current.isAdmin,
       });
       if (reqId !== engineReqIdRef.current) return;
       isAiThinkingRef.current = false;
+      isCalculatingRef.current = false;
       setIsAiThinking(false);
       if (!deniaRes) {
         setAutoPlayEnabled(false);
@@ -1116,6 +1230,7 @@ function AppContent() {
     setActiveAnim(null);
     setIsAnimating(false);
     setIsAiThinking(false);
+    resetClocks();
     preMoveEvalRef.current = null;
     deniaLastSwitchPlyRef.current = 0;
     deniaLastEvalRef.current = null;
@@ -1853,6 +1968,67 @@ function AppContent() {
                   stepDisabled={isGameOver || isBusy}
                   hintKey="autoPlaySimHint"
                 />
+
+                {/* Chess Clock / Stopwatch */}
+                <div className="space-y-2 rounded-xl border border-[var(--border)] bg-[var(--bg-surface)] p-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[var(--ink-muted)]">
+                      <Clock className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
+                      {t('clockLabel')}
+                    </span>
+                    <select
+                      aria-label={t('clockLabel')}
+                      value={clockPreset}
+                      onChange={(e) => {
+                        const next = e.target.value as ClockPresetId;
+                        setClockPreset(next);
+                        resetClocks(next);
+                      }}
+                      className="min-h-[32px] rounded-md border border-[var(--border)] bg-[var(--bg-page)] px-2 text-[11px] font-semibold text-[var(--ink-main)] focus-visible:outline-2 focus-visible:outline-[var(--focus-ring)]"
+                    >
+                      <option value="unlimited">{t('clockUnlimited')}</option>
+                      <option value="1+0">{t('clockBullet')}</option>
+                      <option value="3+2">{t('clockBlitz')}</option>
+                      <option value="10+0">{t('clockRapid')}</option>
+                      <option value="stopwatch">{t('clockStopwatch')}</option>
+                    </select>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {(['b', 'w'] as const).map((side) => {
+                      const ms = side === 'w' ? whiteClockMs : blackClockMs;
+                      const isActive = clockPreset !== 'unlimited' && !isGameOver && turn === side;
+                      const isLow = clockPreset !== 'unlimited' && !CLOCK_PRESETS[clockPreset].countUp && ms < 30_000;
+                      const label = side === 'w' ? t('whiteSide') : t('blackSide');
+                      return (
+                        <div
+                          key={side}
+                          className={`flex items-center justify-between rounded-lg border px-3 py-1.5 transition-colors ${
+                            isLow
+                              ? 'border-[var(--err)] bg-[var(--err-soft)] text-[var(--err)]'
+                              : isActive
+                                ? 'border-[var(--accent)] bg-[var(--accent)]/10 text-[var(--ink-main)]'
+                                : 'border-[var(--border)] bg-[var(--bg-page)] text-[var(--ink-muted)]'
+                          }`}
+                        >
+                          <div className="flex min-w-0 items-center gap-1.5 text-[11px] font-semibold">
+                            <span
+                              aria-hidden="true"
+                              className={`h-2.5 w-2.5 shrink-0 rounded-full border ${
+                                side === 'w'
+                                  ? 'border-neutral-400 bg-white'
+                                  : 'border-neutral-600 bg-neutral-900'
+                              }`}
+                            />
+                            <span className="truncate">{label}</span>
+                          </div>
+                          <span className="font-mono text-sm font-bold tabular-nums">
+                            {formatClockMs(ms, clockPreset)}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
 
                 <FlipBoardStage flipped={flipped} onFlippingChange={setIsBoardFlipping}>
                   {(displayFlipped, isFlipping) => (

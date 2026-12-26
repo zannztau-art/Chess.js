@@ -451,6 +451,15 @@ export interface TranslationDict {
   autoPlayStopBtn: string;
   autoPlayPvpHint: string;
   autoPlaySimHint: string;
+  clockLabel: string;
+  clockUnlimited: string;
+  clockBullet: string;
+  clockBlitz: string;
+  clockRapid: string;
+  clockStopwatch: string;
+  clockLowTime: string;
+  clockTimeoutWin: string;
+  clockTimeoutTag: string;
   pvpFindingOpponent: string;
   pvpAutoBotNote: string;
   pvpPlayBotNow: string;
@@ -897,6 +906,15 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationDict> = {
     autoPlayStopBtn: 'Hentikan',
     autoPlayPvpHint: 'Otomatis hanya saat giliran warna Anda',
     autoPlaySimHint: 'Otomatis di giliran pemain',
+    clockLabel: 'Jam Catur',
+    clockUnlimited: 'Tanpa Batas (∞)',
+    clockBullet: 'Bullet (1+0)',
+    clockBlitz: 'Blitz (3+2)',
+    clockRapid: 'Rapid (10+0)',
+    clockStopwatch: 'Stopwatch',
+    clockLowTime: 'Waktu < 30d',
+    clockTimeoutWin: 'Menang Waktu (Timeout)! {winner} menang.',
+    clockTimeoutTag: 'Timeout',
     pvpFindingOpponent: 'Mencari lawan...',
     pvpAutoBotNote: 'Otomatis lawan Bot setara',
     pvpPlayBotNow: 'Lawan Bot Sekarang',
@@ -1342,6 +1360,15 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationDict> = {
     autoPlayStopBtn: 'Stop',
     autoPlayPvpHint: 'Runs only on your own color turn',
     autoPlaySimHint: 'Runs automatically on player turn',
+    clockLabel: 'Chess Clock',
+    clockUnlimited: 'Unlimited (∞)',
+    clockBullet: 'Bullet (1+0)',
+    clockBlitz: 'Blitz (3+2)',
+    clockRapid: 'Rapid (10+0)',
+    clockStopwatch: 'Stopwatch',
+    clockLowTime: 'Time < 30s',
+    clockTimeoutWin: 'Time Out! {winner} wins on time.',
+    clockTimeoutTag: 'Timeout',
     pvpFindingOpponent: 'Finding opponent...',
     pvpAutoBotNote: 'Auto-match equal Bot',
     pvpPlayBotNow: 'Play Bot Now',
@@ -1787,6 +1814,15 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationDict> = {
     autoPlayStopBtn: 'Detener',
     autoPlayPvpHint: 'Solo en el turno de tu color',
     autoPlaySimHint: 'Automático en el turno del jugador',
+    clockLabel: 'Reloj',
+    clockUnlimited: 'Sin límite (∞)',
+    clockBullet: 'Bullet (1+0)',
+    clockBlitz: 'Blitz (3+2)',
+    clockRapid: 'Rapid (10+0)',
+    clockStopwatch: 'Cronómetro',
+    clockLowTime: 'Tiempo < 30s',
+    clockTimeoutWin: '¡Tiempo agotado! Gana {winner}.',
+    clockTimeoutTag: 'Timeout',
     pvpFindingOpponent: 'Buscando rival...',
     pvpAutoBotNote: 'Emparejar Bot similar',
     pvpPlayBotNow: 'Jugar vs Bot',
@@ -2232,6 +2268,15 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationDict> = {
     autoPlayStopBtn: 'Стоп',
     autoPlayPvpHint: 'Только на ходе вашего цвета',
     autoPlaySimHint: 'Автоматически на ходе игрока',
+    clockLabel: 'Часы',
+    clockUnlimited: 'Без лимита (∞)',
+    clockBullet: 'Пуля (1+0)',
+    clockBlitz: 'Блиц (3+2)',
+    clockRapid: 'Рапид (10+0)',
+    clockStopwatch: 'Секундомер',
+    clockLowTime: 'Меньше 30с',
+    clockTimeoutWin: 'Время вышло! Победа {winner}.',
+    clockTimeoutTag: 'Цейтнот',
     pvpFindingOpponent: 'Поиск соперника...',
     pvpAutoBotNote: 'Авто-бот равного ELO',
     pvpPlayBotNow: 'Играть с ботом',
@@ -2677,6 +2722,15 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationDict> = {
     autoPlayStopBtn: '停止',
     autoPlayPvpHint: '自分の手番のみ自動実行',
     autoPlaySimHint: 'プレイヤー手番で自動実行',
+    clockLabel: '対局時計',
+    clockUnlimited: '無制限 (∞)',
+    clockBullet: 'ブレット (1+0)',
+    clockBlitz: 'ブリッツ (3+2)',
+    clockRapid: 'ラピッド (10+0)',
+    clockStopwatch: 'ストップウォッチ',
+    clockLowTime: '残り30秒未満',
+    clockTimeoutWin: '時間切れ！{winner}の勝ち。',
+    clockTimeoutTag: '時間切れ',
     pvpFindingOpponent: '対戦相手を検索中...',
     pvpAutoBotNote: '同レートBotと自動対戦',
     pvpPlayBotNow: '今すぐBotと対戦',
@@ -3122,6 +3176,15 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationDict> = {
     autoPlayStopBtn: '停止',
     autoPlayPvpHint: '仅在轮到己方颜色时执行',
     autoPlaySimHint: '玩家回合自动走棋',
+    clockLabel: '棋钟',
+    clockUnlimited: '不限时 (∞)',
+    clockBullet: '超快棋 (1+0)',
+    clockBlitz: '快棋 (3+2)',
+    clockRapid: '慢棋 (10+0)',
+    clockStopwatch: '秒表',
+    clockLowTime: '剩余不足30秒',
+    clockTimeoutWin: '超时！{winner}获胜。',
+    clockTimeoutTag: '超时',
     pvpFindingOpponent: '正在匹配对手...',
     pvpAutoBotNote: '自动匹配同等水平机器人',
     pvpPlayBotNow: '立即对战机器人',
