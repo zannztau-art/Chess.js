@@ -8,7 +8,6 @@ import {
   Clock,
   Megaphone,
   Shield,
-  Smartphone,
   Swords,
   Trophy,
   Users,
@@ -28,19 +27,15 @@ import {
 export type PvPStartTab = 'rooms' | 'leaderboard' | 'history';
 
 interface LobbyHubViewProps {
-  androidFileCount: number;
   onOpenSimulator: (mode?: GameMode, bossDenia?: boolean) => void;
   onOpenPvp: (tab?: PvPStartTab) => void;
-  onOpenAndroid: () => void;
   onOpenAccount: () => void;
   onOpenAdmin?: () => void;
 }
 
 export function LobbyHubView({
-  androidFileCount,
   onOpenSimulator,
   onOpenPvp,
-  onOpenAndroid,
   onOpenAccount,
   onOpenAdmin,
 }: LobbyHubViewProps) {
@@ -384,22 +379,6 @@ export function LobbyHubView({
             <ArrowRight className="h-4 w-4" aria-hidden="true" />
           </button>
         </article>
-      </section>
-
-      {/* Quiet secondary strip for Android source bundle */}
-      <section className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border)] pt-5 text-sm">
-        <div className="flex items-center gap-2.5 text-[var(--ink-muted)]">
-          <Smartphone className="h-4 w-4 shrink-0 text-[var(--accent)]" aria-hidden="true" />
-          <span>{t('hubAndroidNote', { count: androidFileCount })}</span>
-        </div>
-        <button
-          type="button"
-          onClick={onOpenAndroid}
-          className="inline-flex items-center gap-1 font-semibold text-[var(--ink-main)] underline-offset-4 hover:text-[var(--accent)] hover:underline"
-        >
-          {t('hubAndroidLink')}
-          <ChevronRight className="h-4 w-4" aria-hidden="true" />
-        </button>
       </section>
     </div>
   );

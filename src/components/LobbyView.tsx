@@ -3,6 +3,8 @@ import { Chess, type Move, type PieceSymbol, type Square } from 'chess.js';
 import {
   ArrowUpDown,
   Award,
+  BookOpen,
+  Bot,
   Clock,
   Copy,
   Flag,
@@ -21,18 +23,23 @@ import {
   WifiOff,
 } from 'lucide-react';
 import {
-  detectOpening,
   evalToPercentage,
   evaluateBoard,
   formatEvalLabel,
 } from '../lib/chessLogic';
 import {
+  calculateEloChange,
+  clampElo,
   formatEloDelta,
   formatWinRate,
+  getRankTier,
   INITIAL_ELO,
   TIME_CONTROL_LABELS,
   type TimeControl,
 } from '../lib/elo';
+import { getBestDeniaMove } from '../lib/deniaEngine';
+import { getOpeningCategoryColor, matchOpeningFromHistory } from '../lib/openingBook';
+import { classifyPlayedMove, type MoveClassification } from '../lib/moveClassifier';
 import { formatQuotaErrorMessage, isQuotaExceededError } from '../lib/firebase';
 import {
   fetchLeaderboard,
@@ -80,6 +87,30 @@ interface LobbyViewProps {
 
 const SESSION_ROOM_KEY = 'chess_js_pvp_session';
 const PLAYER_NAME_KEY = 'chess_js_pvp_name';
+const AUTO_MATCH_WAIT_SECONDS = 60;
+const AUTO_BOT_NAMES = [
+  'Raka Pratama',
+  'Nadia Kusuma',
+  'Bima Saputra',
+  'Tari Wijaya',
+  'Dimas Hakim',
+  'Sari Lestari',
+  'Arif Hidayat',
+  'Citra Maharani',
+  'Fajar Nugroho',
+  'Lina Permata',
+];
+
+function isBotUid(uid?: string | null): boolean {
+  return Boolean(uid && uid.startsWith('auto_bot_'));
+}
+
+function formatCountdown(seconds: number): string {
+  const safe = Math.max(0, Math.floor(seconds));
+  const mm = String(Math.floor(safe / 60)).padStart(2, '0');
+  const ss = String(safe % 60).padStart(2, '0');
+  return `${mm}:${ss}`;
+}
 
 type ConnectionState = FirestoreConnectionState;
 type LobbyTab = 'rooms' | 'leaderboard' | 'history';
@@ -156,6 +187,16 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
   const [pendingPromo, setPendingPromo] = useState<{ from: Square; to: Square; color: 'w' | 'b' } | null>(null);
   const [activeAnim, setActiveAnim] = useState<ActiveAnimation | null>(null);
 
+  // 60-second Auto-Match Bot state (keeps room rated!)
+  const [waitSecondsLeft, setWaitSecondsLeft] = useState<number>(AUTO_MATCH_WAIT_SECONDS);
+  const [isBotMatch, setIsBotMatch] = useState(false);
+  const [botThinking, setBotThinking] = useState(false);
+  const botGameRef = useRef<Chess | null>(null);
+  const botTimerRef = useRef<number | null>(null);
+  const botUidRef = useRef<string>('');
+  const [moveQualities, setMoveQualities] = useState<Record<number, MoveClassification>>({});
+  const classifyTokenRef = useRef(0);
+
   const playerNameRef = useRef(playerName);
   playerNameRef.current = playerName;
   const profileRef = useRef(profile);
@@ -163,6 +204,36 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
   const userRef = useRef(user);
   userRef.current = user;
   activeRoomRef.current = activeRoom;
+
+  useEffect(() => {
+    return () => {
+      if (botTimerRef.current) window.clearTimeout(botTimerRef.current);
+    };
+  }, []);
+
+  const schedulePvpMoveClassification = useCallback(
+    (fenBefore: string, playedSan: string, historyAfter: string[]) => {
+      const plyIndex = historyAfter.length - 1;
+      if (plyIndex < 0) return;
+      const epoch = classifyTokenRef.current;
+      window.setTimeout(() => {
+        if (epoch !== classifyTokenRef.current) return;
+        try {
+          const result = classifyPlayedMove({
+            fenBefore,
+            playedSan,
+            historyAfter,
+            depth: 3,
+          });
+          if (epoch !== classifyTokenRef.current) return;
+          setMoveQualities((prev) => ({ ...prev, [plyIndex]: result }));
+        } catch {
+          // Ignore transient classification error
+        }
+      }, 30);
+    },
+    []
+  );
 
   // Sync display name from account profile when signed in
   useEffect(() => {
@@ -285,13 +356,14 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
   }, []);
 
   useEffect(() => {
-    if (activeRoomIdState) {
+    if (activeRoomIdState && !isBotMatch) {
       if (lobbyUnsubRef.current) {
         lobbyUnsubRef.current();
         lobbyUnsubRef.current = null;
       }
       return;
     }
+    if (isBotMatch) return;
     attachLobbyListener();
     return () => {
       if (lobbyUnsubRef.current) {
@@ -299,7 +371,7 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
         lobbyUnsubRef.current = null;
       }
     };
-  }, [activeRoomIdState, attachLobbyListener]);
+  }, [activeRoomIdState, isBotMatch, attachLobbyListener]);
 
   // Restore saved room session or prefill room invite code
   useEffect(() => {
@@ -349,9 +421,9 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
     }
   }, [authReady, initialRoomCode, user?.uid]);
 
-  // Real-time room & chat listeners while inside a room
+  // Real-time room & chat listeners while inside a human room
   useEffect(() => {
-    if (!activeRoomIdState) return;
+    if (!activeRoomIdState || isBotMatch) return;
 
     const unsubRoom = subscribePvpRoom(
       activeRoomIdState,
@@ -442,7 +514,7 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
       unsubRoom();
       unsubChat();
     };
-  }, [activeRoomIdState]);
+  }, [activeRoomIdState, isBotMatch, t]);
 
   // Auto-record finished match once for signed-in, verified players
   useEffect(() => {
@@ -527,12 +599,17 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
   const evalScore = evaluateBoard(game);
   const evalLabel = formatEvalLabel(evalScore);
   const evalPercent = evalToPercentage(evalScore);
-  const openingName = activeRoom ? detectOpening(activeRoom.history) : '';
+  const openingMatch = activeRoom ? matchOpeningFromHistory(activeRoom.history) : null;
+  const lastMoveBadge =
+    activeRoom && activeRoom.history.length > 0
+      ? (moveQualities[activeRoom.history.length - 1] ?? null)
+      : null;
   const isMyTurn = Boolean(
     activeRoom &&
       activeRoom.status === 'playing' &&
       (seat === 'w' || seat === 'b') &&
-      activeRoom.turn === seat
+      activeRoom.turn === seat &&
+      !botThinking
   );
   const [manualFlipOffset, setManualFlipOffset] = useState(false);
   const [isBoardFlipping, setIsBoardFlipping] = useState(false);
@@ -655,13 +732,225 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
       });
   };
 
-  const handleLeaveRoom = () => {
+  const triggerBotReply = useCallback(
+    (roomSnapshot: PublicRoomState, humanSeat: 'w' | 'b') => {
+      const botSeat: 'w' | 'b' = humanSeat === 'w' ? 'b' : 'w';
+      const g = botGameRef.current;
+      if (!g || g.isGameOver() || g.turn() !== botSeat) return;
+
+      const botElo = roomSnapshot.players[botSeat]?.elo ?? INITIAL_ELO;
+      const depth = botElo < 1100 ? 1 : botElo < 1450 ? 2 : botElo < 1850 ? 3 : 4;
+      setBotThinking(true);
+      if (botTimerRef.current) window.clearTimeout(botTimerRef.current);
+      botTimerRef.current = window.setTimeout(() => {
+        if (!mountedRef.current || !botGameRef.current || botGameRef.current.isGameOver()) {
+          setBotThinking(false);
+          return;
+        }
+        const gameInst = botGameRef.current;
+        const fenBefore = gameInst.fen();
+        const historyBefore = gameInst.history();
+        const deniaRes = getBestDeniaMove(fenBefore, {
+          depth,
+          maxMs: botElo >= 1850 ? 900 : 450,
+          maxNodes: botElo >= 1850 ? 35000 : 12000,
+          history: historyBefore,
+          useOpeningBook: true,
+        });
+        setBotThinking(false);
+        if (!deniaRes) return;
+        const mv = gameInst.move(deniaRes.move);
+        const historyAfter = gameInst.history();
+        schedulePvpMoveClassification(fenBefore, mv.san, historyAfter);
+
+        const token = animIdRef.current++;
+        setActiveAnim({ move: mv, token });
+        window.setTimeout(() => {
+          if (mountedRef.current) setActiveAnim(null);
+        }, 250);
+
+        let status: PublicRoomState['status'] = 'playing';
+        let winner: PublicRoomState['winner'] = null;
+        let resultText = '';
+        let eloSummary: PublicRoomState['eloSummary'] = null;
+
+        if (gameInst.isGameOver()) {
+          status = 'finished';
+          if (gameInst.isCheckmate()) {
+            winner = botSeat;
+            resultText =
+              botSeat === 'w'
+                ? 'Skakmat! Putih (Bot) menang.'
+                : 'Skakmat! Hitam (Bot) menang.';
+          } else {
+            winner = 'd';
+            resultText = gameInst.isStalemate() ? 'Seri (Pat / Stalemate).' : 'Permainan berakhir Seri.';
+          }
+          if (roomSnapshot.rated && roomSnapshot.players.w && roomSnapshot.players.b) {
+            const eloRes = calculateEloChange({
+              whiteElo: roomSnapshot.players.w.elo,
+              blackElo: roomSnapshot.players.b.elo,
+              outcome: winner,
+              whiteGames: humanSeat === 'w' ? profileRef.current?.gamesPlayed ?? 0 : 15,
+              blackGames: humanSeat === 'b' ? profileRef.current?.gamesPlayed ?? 0 : 15,
+            });
+            eloSummary = {
+              whiteBefore: roomSnapshot.players.w.elo,
+              whiteAfter: eloRes.whiteNew,
+              whiteDelta: eloRes.whiteDelta,
+              blackBefore: roomSnapshot.players.b.elo,
+              blackAfter: eloRes.blackNew,
+              blackDelta: eloRes.blackDelta,
+            };
+          }
+        }
+
+        setActiveRoom((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            status,
+            fen: gameInst.fen(),
+            pgn: gameInst.pgn() || '*',
+            history: historyAfter,
+            turn: gameInst.turn(),
+            inCheck: gameInst.inCheck(),
+            lastMove: { from: mv.from, to: mv.to },
+            winner,
+            resultText,
+            eloSummary,
+          };
+        });
+      }, 520 + Math.floor(Math.random() * 480));
+    },
+    [schedulePvpMoveClassification]
+  );
+
+  const startBotAutoMatch = useCallback(() => {
     const current = activeRoomRef.current;
-    if (current && user?.uid && current.status === 'waiting' && current.players.w?.uid === user.uid && !current.players.b) {
-      void closeWaitingRoom(current.id, user.uid);
-    } else if (current && user?.uid && current.status === 'waiting' && current.players.b?.uid === user.uid && !current.players.w) {
+    if (!current || current.status !== 'waiting') return;
+    const humanSeat: 'w' | 'b' = current.players.w ? 'w' : 'b';
+    const botSeat: 'w' | 'b' = humanSeat === 'w' ? 'b' : 'w';
+    const humanPlayer = current.players[humanSeat];
+    if (!humanPlayer) return;
+
+    // Delete waiting room from Firestore immediately so no stale table hangs in lobby
+    if (userRef.current?.uid) {
+      void closeWaitingRoom(current.id, userRef.current.uid);
+    }
+    try {
+      sessionStorage.removeItem(SESSION_ROOM_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+
+    const botName = AUTO_BOT_NAMES[Math.floor(Math.random() * AUTO_BOT_NAMES.length)];
+    const eloOffset = Math.floor(Math.random() * 91) - 45;
+    const botElo = clampElo(humanPlayer.elo + eloOffset);
+    const botUid = `auto_bot_${current.id}`;
+    botUidRef.current = botUid;
+
+    const botInfo = {
+      uid: botUid,
+      name: botName,
+      elo: botElo,
+      rankTier: getRankTier(botElo),
+      connected: true,
+    };
+
+    const g = new Chess();
+    botGameRef.current = g;
+    classifyTokenRef.current++;
+    setMoveQualities({});
+    setIsBotMatch(true);
+    setSeat(humanSeat);
+    setRoomChat([
+      {
+        id: `bot_hi_${Date.now()}`,
+        senderName: `${botName} (Bot)`,
+        seat: botSeat,
+        text: `Halo ${humanPlayer.name}! Tidak ada lawan dalam 60 detik, saya (${botElo} ELO) siap bermain ${current.rated ? 'ranked' : 'kasual'} melawan Anda. Semoga beruntung!`,
+        timestamp: Date.now(),
+      },
+    ]);
+
+    const nextRoom: PublicRoomState = {
+      ...current,
+      status: 'playing',
+      rated: current.rated, // Keep rated flag so ELO updates just like PvP
+      fen: g.fen(),
+      pgn: '*',
+      history: [],
+      turn: 'w',
+      inCheck: false,
+      lastMove: null,
+      winner: null,
+      resultText: '',
+      eloSummary: null,
+      players: {
+        w: humanSeat === 'w' ? humanPlayer : botInfo,
+        b: humanSeat === 'b' ? humanPlayer : botInfo,
+      },
+    };
+    setActiveRoom(nextRoom);
+    setActiveRoomIdState(current.id);
+    showNotice(`Dipasangkan dengan ${botName} (Bot · ${botElo} ELO)`);
+
+    if (humanSeat === 'b') {
+      triggerBotReply(nextRoom, humanSeat);
+    }
+  }, [showNotice, triggerBotReply]);
+
+  // 60-second waiting room countdown timer -> auto-match with equal-level rated Bot
+  const isWaitingAsHost = Boolean(
+    activeRoom &&
+      !isBotMatch &&
+      activeRoom.status === 'waiting' &&
+      (seat === 'w' || seat === 'b')
+  );
+
+  useEffect(() => {
+    if (!isWaitingAsHost) {
+      setWaitSecondsLeft(AUTO_MATCH_WAIT_SECONDS);
+      return;
+    }
+    setWaitSecondsLeft(AUTO_MATCH_WAIT_SECONDS);
+    const intervalId = window.setInterval(() => {
+      setWaitSecondsLeft((prev) => {
+        if (prev <= 1) {
+          window.clearInterval(intervalId);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(intervalId);
+  }, [isWaitingAsHost, activeRoomId]);
+
+  useEffect(() => {
+    if (isWaitingAsHost && waitSecondsLeft === 0) {
+      startBotAutoMatch();
+    }
+  }, [isWaitingAsHost, waitSecondsLeft, startBotAutoMatch]);
+
+  const handleLeaveRoom = () => {
+    if (botTimerRef.current) window.clearTimeout(botTimerRef.current);
+    classifyTokenRef.current++;
+    setMoveQualities({});
+    setBotThinking(false);
+    const current = activeRoomRef.current;
+    if (
+      !isBotMatch &&
+      current &&
+      user?.uid &&
+      current.status === 'waiting' &&
+      ((current.players.w?.uid === user.uid && !current.players.b) ||
+        (current.players.b?.uid === user.uid && !current.players.w))
+    ) {
       void closeWaitingRoom(current.id, user.uid);
     }
+    botGameRef.current = null;
+    setIsBotMatch(false);
     setActiveRoom(null);
     setActiveRoomIdState('');
     setSeat(null);
@@ -685,6 +974,75 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
     setSelectedSquare(null);
     setLegalTargets([]);
     setErrorBanner('');
+
+    if (isBotMatch && botGameRef.current && (seat === 'w' || seat === 'b')) {
+      const g = botGameRef.current;
+      const fenBefore = g.fen();
+      const mv = g.move({ from, to, promotion });
+      if (!mv) return;
+      const historyAfter = g.history();
+      schedulePvpMoveClassification(fenBefore, mv.san, historyAfter);
+
+      const token = animIdRef.current++;
+      setActiveAnim({ move: mv, token });
+      window.setTimeout(() => {
+        if (mountedRef.current) setActiveAnim(null);
+      }, 250);
+
+      let status: PublicRoomState['status'] = 'playing';
+      let winner: PublicRoomState['winner'] = null;
+      let resultText = '';
+      let eloSummary: PublicRoomState['eloSummary'] = null;
+
+      if (g.isGameOver()) {
+        status = 'finished';
+        if (g.isCheckmate()) {
+          winner = seat;
+          resultText = seat === 'w' ? 'Skakmat! Putih menang.' : 'Skakmat! Hitam menang.';
+        } else {
+          winner = 'd';
+          resultText = g.isStalemate() ? 'Seri (Pat / Stalemate).' : 'Permainan berakhir Seri.';
+        }
+        if (activeRoom.rated && activeRoom.players.w && activeRoom.players.b) {
+          const eloRes = calculateEloChange({
+            whiteElo: activeRoom.players.w.elo,
+            blackElo: activeRoom.players.b.elo,
+            outcome: winner,
+            whiteGames: seat === 'w' ? profileRef.current?.gamesPlayed ?? 0 : 15,
+            blackGames: seat === 'b' ? profileRef.current?.gamesPlayed ?? 0 : 15,
+          });
+          eloSummary = {
+            whiteBefore: activeRoom.players.w.elo,
+            whiteAfter: eloRes.whiteNew,
+            whiteDelta: eloRes.whiteDelta,
+            blackBefore: activeRoom.players.b.elo,
+            blackAfter: eloRes.blackNew,
+            blackDelta: eloRes.blackDelta,
+          };
+        }
+      }
+
+      const updatedRoom: PublicRoomState = {
+        ...activeRoom,
+        status,
+        fen: g.fen(),
+        pgn: g.pgn() || '*',
+        history: historyAfter,
+        turn: g.turn(),
+        inCheck: g.inCheck(),
+        lastMove: { from: mv.from, to: mv.to },
+        winner,
+        resultText,
+        eloSummary,
+      };
+      setActiveRoom(updatedRoom);
+
+      if (status === 'playing') {
+        triggerBotReply(updatedRoom, seat);
+      }
+      return;
+    }
+
     void submitPvpMove({
       roomId: activeRoom.id,
       uid: user.uid,
@@ -700,6 +1058,39 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
   const handleResign = () => {
     if (!activeRoom || !user?.uid) return;
     setErrorBanner('');
+
+    if (isBotMatch && (seat === 'w' || seat === 'b')) {
+      if (botTimerRef.current) window.clearTimeout(botTimerRef.current);
+      setBotThinking(false);
+      const winner: 'w' | 'b' = seat === 'w' ? 'b' : 'w';
+      let eloSummary: PublicRoomState['eloSummary'] = null;
+      if (activeRoom.rated && activeRoom.players.w && activeRoom.players.b) {
+        const eloRes = calculateEloChange({
+          whiteElo: activeRoom.players.w.elo,
+          blackElo: activeRoom.players.b.elo,
+          outcome: winner,
+          whiteGames: seat === 'w' ? profileRef.current?.gamesPlayed ?? 0 : 15,
+          blackGames: seat === 'b' ? profileRef.current?.gamesPlayed ?? 0 : 15,
+        });
+        eloSummary = {
+          whiteBefore: activeRoom.players.w.elo,
+          whiteAfter: eloRes.whiteNew,
+          whiteDelta: eloRes.whiteDelta,
+          blackBefore: activeRoom.players.b.elo,
+          blackAfter: eloRes.blackNew,
+          blackDelta: eloRes.blackDelta,
+        };
+      }
+      setActiveRoom({
+        ...activeRoom,
+        status: 'finished',
+        winner,
+        resultText: 'Anda menyerah.',
+        eloSummary,
+      });
+      return;
+    }
+
     void resignPvpRoom({ roomId: activeRoom.id, uid: user.uid }).catch((err) => {
       if (!mountedRef.current) return;
       setErrorBanner(formatPvpFirestoreError(err, t('pvpErrResign')));
@@ -711,6 +1102,40 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
     setErrorBanner('');
     setMatchSaveNote('');
     prevHistoryLenRef.current = 0;
+
+    if (isBotMatch && (seat === 'w' || seat === 'b')) {
+      if (botTimerRef.current) window.clearTimeout(botTimerRef.current);
+      classifyTokenRef.current++;
+      setMoveQualities({});
+      const g = new Chess();
+      botGameRef.current = g;
+      const nextSeat: 'w' | 'b' = seat === 'w' ? 'b' : 'w';
+      setSeat(nextSeat);
+      const nextRoom: PublicRoomState = {
+        ...activeRoom,
+        status: 'playing',
+        gameNumber: activeRoom.gameNumber + 1,
+        fen: g.fen(),
+        pgn: '*',
+        history: [],
+        turn: 'w',
+        inCheck: false,
+        lastMove: null,
+        winner: null,
+        resultText: '',
+        eloSummary: null,
+        players: {
+          w: activeRoom.players.b,
+          b: activeRoom.players.w,
+        },
+      };
+      setActiveRoom(nextRoom);
+      if (nextSeat === 'b') {
+        triggerBotReply(nextRoom, nextSeat);
+      }
+      return;
+    }
+
     void rematchPvpRoom({ roomId: activeRoom.id, uid: user.uid }).catch((err) => {
       if (!mountedRef.current) return;
       setErrorBanner(formatPvpFirestoreError(err, t('pvpErrRematch')));
@@ -1582,6 +2007,35 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
             </div>
           </div>
 
+          {isWaitingAsHost && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--accent)]/40 bg-[var(--accent)]/10 px-4 py-3 text-sm"
+            >
+              <div className="flex items-center gap-2.5 text-[var(--ink-main)]">
+                <Clock className="h-4 w-4 shrink-0 text-[var(--accent)]" aria-hidden="true" />
+                <span className="font-semibold">
+                  Mencari lawan...{' '}
+                  <span className="font-mono text-[var(--accent)] tabular-nums">
+                    {formatCountdown(waitSecondsLeft)}
+                  </span>
+                </span>
+                <span className="hidden text-xs text-[var(--ink-muted)] sm:inline">
+                  (Otomatis lawan Bot setara {activeRoom.rated ? '· Ranked ELO' : '· Casual'})
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={startBotAutoMatch}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3.5 text-xs font-bold text-[var(--accent-fg)] transition-colors hover:bg-[var(--accent-hover)]"
+              >
+                <Bot className="h-4 w-4" aria-hidden="true" />
+                Lawan Bot Sekarang
+              </button>
+            </div>
+          )}
+
           {activeRoom.status === 'finished' && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--accent)] bg-[var(--bg-surface)] px-4 py-3 text-xs">
               <div className="flex flex-wrap items-center gap-2">
@@ -1643,6 +2097,7 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
                     evalLabel={evalLabel}
                     evalPercent={evalPercent}
                     activeAnimation={activeAnim}
+                    lastMoveBadge={lastMoveBadge}
                     onSquareClick={handleSquareClick}
                     onPieceDrop={attemptBoardMove}
                   />
@@ -1661,10 +2116,14 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
                     : 'border-[var(--border)] bg-[var(--bg-surface)] text-[var(--ink-main)]'
                 }`}
               >
-                <span>{statusHeadline}</span>
-                {openingName && (
-                  <span className="text-xs font-normal italic text-[var(--ink-muted)]">
-                    {openingName}
+                <span>{botThinking ? 'Lawan sedang berpikir...' : statusHeadline}</span>
+                {openingMatch && (
+                  <span
+                    title={openingMatch.description}
+                    className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-semibold ${getOpeningCategoryColor(openingMatch.category)}`}
+                  >
+                    <BookOpen className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    {openingMatch.name}
                   </span>
                 )}
               </div>
@@ -1699,8 +2158,15 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
                         sizeClass="h-6 w-6 text-[11px]"
                       />
                     )}
-                    <div className="truncate font-semibold text-[var(--ink-main)]">
-                      {activeRoom.players.w ? activeRoom.players.w.name : t('pvpWaitingDot')}
+                    <div className="flex min-w-0 items-center gap-1.5 truncate font-semibold text-[var(--ink-main)]">
+                      <span className="truncate">
+                        {activeRoom.players.w ? activeRoom.players.w.name : t('pvpWaitingDot')}
+                      </span>
+                      {activeRoom.players.w && isBotUid(activeRoom.players.w.uid) && (
+                        <span className="shrink-0 rounded border border-purple-500/40 bg-purple-500/15 px-1.5 py-0.5 text-[10px] font-bold text-purple-700 dark:text-purple-200">
+                          Bot
+                        </span>
+                      )}
                     </div>
                   </div>
                   <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--ink-muted)]">
@@ -1743,8 +2209,15 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
                         sizeClass="h-6 w-6 text-[11px]"
                       />
                     )}
-                    <div className="truncate font-semibold text-[var(--ink-main)]">
-                      {activeRoom.players.b ? activeRoom.players.b.name : t('pvpWaitingDot')}
+                    <div className="flex min-w-0 items-center gap-1.5 truncate font-semibold text-[var(--ink-main)]">
+                      <span className="truncate">
+                        {activeRoom.players.b ? activeRoom.players.b.name : t('pvpWaitingDot')}
+                      </span>
+                      {activeRoom.players.b && isBotUid(activeRoom.players.b.uid) && (
+                        <span className="shrink-0 rounded border border-purple-500/40 bg-purple-500/15 px-1.5 py-0.5 text-[10px] font-bold text-purple-700 dark:text-purple-200">
+                          Bot
+                        </span>
+                      )}
                     </div>
                   </div>
                   <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--ink-muted)]">
@@ -1845,6 +2318,7 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
                     history={activeRoom.history}
                     pgn={activeRoom.pgn}
                     fen={activeRoom.fen}
+                    moveQualities={moveQualities}
                     onCopyPgn={() => void copyText(activeRoom.pgn, 'PGN')}
                     onCopyFen={() => void copyText(activeRoom.fen, 'FEN')}
                   />

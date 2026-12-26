@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Bot,
   Check,
   Copy,
   Megaphone,
+  Pause,
   Pencil,
+  Play,
   RefreshCw,
   RotateCcw,
   Save,
@@ -12,6 +15,7 @@ import {
   Settings,
   Shield,
   ShieldAlert,
+  StepForward,
   Swords,
   Trash2,
   Users,
@@ -34,8 +38,16 @@ import { PlayerProfileAvatar, TierTag } from './ProfileBadgeSet';
 
 type AdminTab = 'players' | 'rooms' | 'settings';
 
+export type AutoPlayDelayMs = 300 | 600 | 1000;
+
 interface AdminPanelProps {
   onBack: () => void;
+  autoPlayEnabled?: boolean;
+  autoPlayDelayMs?: AutoPlayDelayMs;
+  onToggleAutoPlay?: (enabled: boolean) => void;
+  onChangeAutoPlayDelay?: (delayMs: AutoPlayDelayMs) => void;
+  onStepBestMove?: () => void;
+  onOpenSimulator?: () => void;
 }
 
 interface EditingPlayerState {
@@ -65,7 +77,15 @@ function formatUpdatedTime(ms: number): string {
   });
 }
 
-export function AdminPanel({ onBack }: AdminPanelProps) {
+export function AdminPanel({
+  onBack,
+  autoPlayEnabled = false,
+  autoPlayDelayMs = 600,
+  onToggleAutoPlay,
+  onChangeAutoPlayDelay,
+  onStepBestMove,
+  onOpenSimulator,
+}: AdminPanelProps) {
   const { user, isAdmin, appSettings } = useAuth();
   const [activeTab, setActiveTab] = useState<AdminTab>('players');
 
@@ -386,6 +406,91 @@ export function AdminPanel({ onBack }: AdminPanelProps) {
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
+      )}
+
+      {/* Admin-Only Auto-Play Engine Panel (strictly gated by isAdmin) */}
+      {onToggleAutoPlay && (
+        <section
+          aria-label="Kontrol Auto-Play Engine khusus Admin"
+          className={`flex flex-wrap items-center justify-between gap-4 rounded-2xl border p-4 sm:px-5 sm:py-4 ${
+            autoPlayEnabled
+              ? 'border-purple-500/50 bg-purple-950/10 dark:bg-purple-950/25'
+              : 'border-[var(--border)] bg-[var(--bg-surface)]'
+          }`}
+        >
+          <div className="min-w-0 flex-1 space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-purple-500/40 bg-purple-600/15 px-2.5 py-0.5 text-[11px] font-bold tracking-wide text-purple-700 dark:text-amber-300">
+                <Bot className="h-3.5 w-3.5" aria-hidden="true" />
+                AUTO-PLAY ENGINE
+              </span>
+              {autoPlayEnabled && (
+                <span className="text-[11px] font-bold text-amber-600 dark:text-amber-300">
+                  ● AKTIF ({autoPlayDelayMs}ms)
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-[var(--ink-muted)]">
+              Mesin Denia otomatis memilih langkah terbaik di Simulator (berhenti saat skakmat/seri/toggle OFF). Hanya aktif untuk Admin.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={autoPlayDelayMs}
+              aria-label="Jeda Auto-Play"
+              onChange={(e) => onChangeAutoPlayDelay?.(Number(e.target.value) as AutoPlayDelayMs)}
+              className="min-h-[38px] rounded-lg border border-[var(--border)] bg-[var(--bg-page)] px-2.5 text-xs font-semibold text-[var(--ink-main)]"
+            >
+              <option value={300}>300 ms (Cepat)</option>
+              <option value={600}>600 ms (Normal)</option>
+              <option value={1000}>1000 ms (Santai)</option>
+            </select>
+
+            <button
+              type="button"
+              onClick={() => onToggleAutoPlay(!autoPlayEnabled)}
+              className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-3.5 text-xs font-bold transition-colors ${
+                autoPlayEnabled
+                  ? 'border border-amber-500/50 bg-purple-700 text-amber-200 hover:bg-purple-800'
+                  : 'bg-[var(--accent)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]'
+              }`}
+            >
+              {autoPlayEnabled ? (
+                <>
+                  <Pause className="h-3.5 w-3.5" aria-hidden="true" />
+                  Matikan Auto-Play
+                </>
+              ) : (
+                <>
+                  <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                  Aktifkan Auto-Play
+                </>
+              )}
+            </button>
+
+            {onStepBestMove && (
+              <button
+                type="button"
+                onClick={onStepBestMove}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-page)] px-3 text-xs font-semibold text-[var(--ink-main)] hover:bg-[var(--bg-inset)]"
+              >
+                <StepForward className="h-3.5 w-3.5" aria-hidden="true" />
+                Jalan 1x
+              </button>
+            )}
+
+            {onOpenSimulator && (
+              <button
+                type="button"
+                onClick={onOpenSimulator}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-purple-500/40 bg-purple-600/10 px-3 text-xs font-semibold text-purple-700 hover:bg-purple-600/20 dark:text-purple-200"
+              >
+                Lihat di Simulator
+              </button>
+            )}
+          </div>
+        </section>
       )}
 
       {/* Segmented Tabs */}

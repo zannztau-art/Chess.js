@@ -75,6 +75,7 @@ export function buildChessSystemPrompt(params: {
   legalMoves: string[];
   coachId?: CoachId;
   lang?: LanguageCode;
+  openingContext?: string | null;
 }): string {
   const coach = getCoachById(params.coachId ?? 'magnus');
   const langCode: LanguageCode = params.lang ?? 'id';
@@ -91,6 +92,7 @@ export function buildChessSystemPrompt(params: {
     `- Status: ${params.statusDesc}`,
     `- FEN: ${params.fen}`,
     `- PGN history: ${params.pgn || '(no moves yet)'}`,
+    ...(params.openingContext ? [`- Detected opening book entry: ${params.openingContext}`] : []),
     `- Legal moves (SAN): ${params.legalMoves.length ? params.legalMoves.join(', ') : '(none)'}`,
     '',
     'MANDATORY OUTPUT FORMAT (VALID JSON ONLY, NO TEXT OUTSIDE JSON):',

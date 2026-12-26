@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Chess, type Move, type PieceSymbol, type Square } from 'chess.js';
-import { ArrowLeft, ArrowUpDown, Download, Moon, Pause, Play, RotateCcw, Shield, Sun, Undo2, User } from 'lucide-react';
+import { ArrowLeft, ArrowUpDown, BookOpen, Bot, Moon, Pause, Play, RotateCcw, Shield, Sun, Undo2, User, Volume2, VolumeX } from 'lucide-react';
 import {
-  detectOpening,
   evalToPercentage,
   evaluateBoard,
   explainInvalidCode,
@@ -21,17 +20,15 @@ import {
   type ApiProvider,
   type ApiTurnMessage,
 } from './lib/chatbotApi';
-import { downloadAndroidProjectZip, getAndroidProjectFiles } from './lib/androidProject';
 import { ChessBoard, type ActiveAnimation } from './components/ChessBoard';
 import { ChatbotPanel, type UiChatMessage } from './components/ChatbotPanel';
 import { CodeConsolePanel, type ConsoleEntry } from './components/CodeConsolePanel';
 import { ScoresheetPanel } from './components/ScoresheetPanel';
 import { PromotionModal } from './components/PromotionModal';
-import { AndroidProjectView } from './components/AndroidProjectView';
 import { LobbyView } from './components/LobbyView';
 import { LobbyHubView, type PvPStartTab } from './components/LobbyHubView';
 import { AccountModal } from './components/AccountModal';
-import { AdminPanel } from './components/AdminPanel';
+import { AdminPanel, type AutoPlayDelayMs } from './components/AdminPanel';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { LanguageProvider, useLanguage } from './contexts/LanguageContext';
@@ -43,8 +40,32 @@ import {
   evaluateDeniaPosition,
   getBestDeniaMove,
   getDeniaDialog,
+  pickRandomPlaystyle,
+  PLAYSTYLE_META,
+  shouldSwitchPlaystyle,
   type DeniaDialogEvent,
+  type DeniaPlaystyle,
 } from './lib/deniaEngine';
+import {
+  formatOpeningContextForAi,
+  getOpeningCategoryColor,
+  matchOpeningFromHistory,
+  pickRandomDeniaOpening,
+} from './lib/openingBook';
+import { classifyPlayedMove, type MoveClassification } from './lib/moveClassifier';
+import {
+  ambientAudio,
+  loadAmbientPrefs,
+  saveAmbientPrefs,
+  type AmbientAudioPrefs,
+  type AmbientTheme,
+} from './lib/ambientAudio';
+
+const AMBIENT_THEME_OPTIONS: ReadonlyArray<{ id: AmbientTheme; label: string }> = [
+  { id: 'off', label: 'Off / Senyap' },
+  { id: 'lofi', label: 'Lo-Fi Focus' },
+  { id: 'hall', label: 'Grandmaster Hall' },
+];
 import { getAvatarGlyph } from './lib/profileService';
 import { TIER_VISUALS } from './lib/badges';
 import { MatchOutcomeOverlay, type MatchOutcomeKind } from './components/MatchOutcomeOverlay';
@@ -57,15 +78,14 @@ import {
   type BoardTemplateId,
 } from './lib/templates';
 
-type AppView = 'hub' | 'simulator' | 'lobby' | 'android' | 'admin';
+type AppView = 'hub' | 'simulator' | 'lobby' | 'admin';
 type RightTab = 'chat' | 'code' | 'scoresheet';
 
 const VIEW_ORDER: Record<AppView, number> = {
   hub: 0,
   simulator: 1,
   lobby: 2,
-  android: 3,
-  admin: 4,
+  admin: 3,
 };
 
 const SESSION_KEY = 'klub_catur_api_cfg';
@@ -91,8 +111,9 @@ function AppContent() {
   const aiTimerRef = useRef<number | null>(null);
   const chatAbortRef = useRef<AbortController | null>(null);
   const apiHistoryRef = useRef<ApiTurnMessage[]>([]);
-
-  const androidFiles = useMemo(() => getAndroidProjectFiles(), []);
+  const classifyTokenRef = useRef(0);
+  const autoPlayTimerRef = useRef<number | null>(null);
+  const deniaLastSwitchPlyRef = useRef(0);
 
   const initialRoomCode = useMemo(() => {
     try {
@@ -117,6 +138,16 @@ function AppContent() {
     return DEFAULT_TEMPLATE_ID;
   });
 
+  // Ambient Web Audio API state
+  const [audioState, setAudioState] = useState<AmbientAudioPrefs>(() => loadAmbientPrefs());
+
+  // Admin-only Auto-Play Engine state
+  const [autoPlayEnabled, setAutoPlayEnabled] = useState(false);
+  const [autoPlayDelayMs, setAutoPlayDelayMs] = useState<AutoPlayDelayMs>(600);
+
+  // Move quality badges (plyIndex -> MoveClassification)
+  const [moveQualities, setMoveQualities] = useState<Record<number, MoveClassification>>({});
+
   // Version counter triggers React re-renders cleanly after mutating gameRef
   const [boardVersion, setBoardVersion] = useState(0);
   const [flipped, setFlipped] = useState(false);
@@ -124,6 +155,8 @@ function AppContent() {
   const [gameMode, setGameMode] = useState<GameMode>('sandbox');
   const [bossDenia, setBossDenia] = useState(false);
   const [deniaDialogEvent, setDeniaDialogEvent] = useState<DeniaDialogEvent>('start');
+  const [deniaPlaystyle, setDeniaPlaystyle] = useState<DeniaPlaystyle>(() => pickRandomPlaystyle());
+  const [deniaOpeningId, setDeniaOpeningId] = useState<string | null>(null);
   const preMoveEvalRef = useRef<number | null>(null);
   const [aiDepth, setAiDepth] = useState(2);
   const [aiWhiteDepth, setAiWhiteDepth] = useState(2);
@@ -138,7 +171,6 @@ function AppContent() {
   const [isAnimating, setIsAnimating] = useState(false);
   const [isAiThinking, setIsAiThinking] = useState(false);
   const [isChatLoading, setIsChatLoading] = useState(false);
-  const [downloadingZip, setDownloadingZip] = useState(false);
 
   // Chatbot API & AI Coach state
   const [coachId, setCoachId] = useState<CoachId>(() => {
@@ -236,9 +268,17 @@ function AppContent() {
   useEffect(() => {
     return () => {
       if (aiTimerRef.current) window.clearTimeout(aiTimerRef.current);
+      if (autoPlayTimerRef.current) window.clearTimeout(autoPlayTimerRef.current);
       chatAbortRef.current?.abort();
     };
   }, []);
+
+  // Automatically disable Admin Auto-Play if user is not Admin
+  useEffect(() => {
+    if (!isAdmin && autoPlayEnabled) {
+      setAutoPlayEnabled(false);
+    }
+  }, [isAdmin, autoPlayEnabled]);
 
   const navigateTo = useCallback((next: AppView) => {
     setView((prev) => {
@@ -279,7 +319,7 @@ function AppContent() {
   const inStalemate = game.isStalemate();
   const inDraw = game.isDraw();
   const isGameOver = game.isGameOver();
-  const openingName = detectOpening(history);
+  const openingMatch = matchOpeningFromHistory(history);
   const rawEval = evaluateBoard(game);
   const evalLabel = formatEvalLabel(rawEval);
   const evalPercent = evalToPercentage(rawEval);
@@ -288,6 +328,7 @@ function AppContent() {
   const legalSanSamples = !isGameOver && isHumanTurn ? game.moves().slice(0, 8) : [];
   const pgn = game.pgn() || '*';
   const fen = game.fen();
+  const lastMoveBadge = history.length > 0 ? (moveQualities[history.length - 1] ?? null) : null;
   void boardVersion;
 
   const [outcomeOpen, setOutcomeOpen] = useState(false);
@@ -331,6 +372,11 @@ function AppContent() {
   const stateRef = useRef({
     gameMode,
     bossDenia,
+    deniaPlaystyle,
+    deniaOpeningId,
+    isAdmin,
+    autoPlayEnabled,
+    autoPlayDelayMs,
     aiDepth,
     aiWhiteDepth,
     aiBlackDepth,
@@ -348,6 +394,11 @@ function AppContent() {
   stateRef.current = {
     gameMode,
     bossDenia,
+    deniaPlaystyle,
+    deniaOpeningId,
+    isAdmin,
+    autoPlayEnabled,
+    autoPlayDelayMs,
     aiDepth,
     aiWhiteDepth,
     aiBlackDepth,
@@ -362,6 +413,27 @@ function AppContent() {
     apiCustomUrl,
     isBusy,
   };
+
+  const scheduleMoveClassification = useCallback((fenBefore: string, playedSan: string, historyAfter: string[]) => {
+    const plyIndex = historyAfter.length - 1;
+    if (plyIndex < 0) return;
+    const epoch = classifyTokenRef.current;
+    window.setTimeout(() => {
+      if (epoch !== classifyTokenRef.current) return;
+      try {
+        const result = classifyPlayedMove({
+          fenBefore,
+          playedSan,
+          historyAfter,
+          depth: 3,
+        });
+        if (epoch !== classifyTokenRef.current) return;
+        setMoveQualities((prev) => ({ ...prev, [plyIndex]: result }));
+      } catch {
+        // Ignore transient classification error
+      }
+    }, 30);
+  }, []);
 
   const runLocalAiMove = useCallback((scheduleNextAi = false) => {
     const g = gameRef.current;
@@ -388,14 +460,43 @@ function AppContent() {
         setIsAiThinking(false);
         return;
       }
+      const fenBefore = g.fen();
+      const historyBefore = g.history();
+      const deniaColor: 'w' | 'b' = g.turn();
+      let activeStyle = stateRef.current.deniaPlaystyle;
+      let switchedStyle = false;
+      if (isDeniaTurn) {
+        const evalNowWhite = evaluateDeniaPosition(fenBefore);
+        const nextStyle = shouldSwitchPlaystyle(
+          historyBefore.length,
+          deniaLastSwitchPlyRef.current,
+          evalNowWhite,
+          deniaColor
+        );
+        if (nextStyle && nextStyle !== activeStyle) {
+          activeStyle = nextStyle;
+          deniaLastSwitchPlyRef.current = historyBefore.length;
+          setDeniaPlaystyle(nextStyle);
+          switchedStyle = true;
+        }
+      }
+
       const deniaRes = isDeniaTurn
-        ? getBestDeniaMove(g.fen(), { depth: DENIA_DEFAULT_DEPTH, maxMs: 1100, maxNodes: 45000 })
+        ? getBestDeniaMove(fenBefore, {
+            depth: DENIA_DEFAULT_DEPTH,
+            maxMs: 1350,
+            maxNodes: 75000,
+            style: activeStyle,
+            history: historyBefore,
+            preferredOpeningId: stateRef.current.deniaOpeningId,
+            useOpeningBook: true,
+          })
         : null;
       const result = isDeniaTurn
         ? deniaRes
           ? { move: deniaRes.move, score: deniaRes.scoreCp }
           : null
-        : getBestAiMove(g.fen(), depthToUse);
+        : getBestAiMove(fenBefore, depthToUse);
       setIsAiThinking(false);
       if (!result) {
         setAiVsAiRunning(false);
@@ -403,15 +504,25 @@ function AppContent() {
         return;
       }
       const mv = g.move(result.move);
+      const historyAfter = g.history();
+      scheduleMoveClassification(fenBefore, mv.san, historyAfter);
       const side = mv.color === 'w' ? 'Putih' : 'Hitam';
       const capNote = mv.captured ? ` dan memakan ${PIECE_NAMES[mv.captured]}` : '';
       if (isDeniaTurn) {
         const depthReached = deniaRes?.depthReached ?? DENIA_DEFAULT_DEPTH;
-        logConsole(`BOSS Denia (${side}, Depth ${depthReached}) memilih: ${mv.san}${capNote}.`, 'ai');
+        const bookNote = deniaRes?.fromBook ? ' [Book]' : '';
+        logConsole(
+          `BOSS Denia [${activeStyle}] (${side}, Depth ${depthReached}${bookNote}) memilih: ${mv.san}${capNote}.`,
+          'ai'
+        );
         if (g.isCheckmate()) {
           setDeniaDialogEvent('checkmate_denia');
         } else if (g.isDraw() || g.isStalemate()) {
           setDeniaDialogEvent('draw');
+        } else if (deniaRes?.refutedTrap) {
+          setDeniaDialogEvent('refute_trap');
+        } else if (switchedStyle) {
+          setDeniaDialogEvent('mode_switch');
         } else if (preMoveEvalRef.current !== null) {
           const playerColor = stateRef.current.gameMode === 'ai-black' ? 'w' : 'b';
           const afterEval = evaluateDeniaPosition(g.fen());
@@ -441,6 +552,7 @@ function AppContent() {
         bump();
         if (g.isGameOver()) {
           setAiVsAiRunning(false);
+          setAutoPlayEnabled(false);
           return;
         }
         if (
@@ -455,7 +567,7 @@ function AppContent() {
         }
       }, 260);
     }, isDeniaTurn ? 85 : 60);
-  }, [bump, logConsole]);
+  }, [bump, logConsole, scheduleMoveClassification]);
 
   const maybeTriggerAiTurn = useCallback(() => {
     const g = gameRef.current;
@@ -487,6 +599,79 @@ function AppContent() {
       window.clearTimeout(aiTimerRef.current);
     }
   }, [gameMode, aiVsAiRunning, isGameOver, isAnimating, isAiThinking, runLocalAiMove]);
+
+  // Admin-only single-step best move via Denia engine
+  const handleStepBestMove = useCallback(() => {
+    if (!stateRef.current.isAdmin) return;
+    const g = gameRef.current;
+    if (g.isGameOver() || stateRef.current.isBusy) return;
+    const fenBefore = g.fen();
+    const historyBefore = g.history();
+    setIsAiThinking(true);
+    window.setTimeout(() => {
+      const deniaRes = getBestDeniaMove(fenBefore, {
+        depth: DENIA_DEFAULT_DEPTH,
+        maxMs: 1200,
+        maxNodes: 60000,
+        style: stateRef.current.deniaPlaystyle,
+        history: historyBefore,
+        useOpeningBook: true,
+      });
+      setIsAiThinking(false);
+      if (!deniaRes) {
+        setAutoPlayEnabled(false);
+        return;
+      }
+      const mv = g.move(deniaRes.move);
+      const historyAfter = g.history();
+      scheduleMoveClassification(fenBefore, mv.san, historyAfter);
+      logConsole(
+        `[ADMIN AUTO-PLAY] ${mv.color === 'w' ? 'Putih' : 'Hitam'} → ${mv.san} (Depth ${deniaRes.depthReached}).`,
+        'ai'
+      );
+      const token = nextIdRef.current++;
+      setSelectedSquare(null);
+      setLegalTargets([]);
+      setLastMove({ from: mv.from, to: mv.to });
+      setIsAnimating(true);
+      setActiveAnim({ move: mv, token });
+      bump();
+      window.setTimeout(() => {
+        setIsAnimating(false);
+        setActiveAnim(null);
+        bump();
+        if (g.isGameOver()) {
+          setAutoPlayEnabled(false);
+          return;
+        }
+        if (
+          stateRef.current.gameMode === 'ai-black' ||
+          stateRef.current.gameMode === 'ai-white'
+        ) {
+          maybeTriggerAiTurn();
+        }
+      }, 240);
+    }, 45);
+  }, [bump, logConsole, maybeTriggerAiTurn, scheduleMoveClassification]);
+
+  // Admin-only Auto-Play timer loop (only runs in Simulator when it's human's turn)
+  useEffect(() => {
+    if (!isAdmin || !autoPlayEnabled || view !== 'simulator') return;
+    if (isGameOver) {
+      setAutoPlayEnabled(false);
+      return;
+    }
+    if (isBusy || !isHumanTurn) return;
+    if (autoPlayTimerRef.current) window.clearTimeout(autoPlayTimerRef.current);
+    autoPlayTimerRef.current = window.setTimeout(() => {
+      if (stateRef.current.isAdmin && stateRef.current.autoPlayEnabled) {
+        handleStepBestMove();
+      }
+    }, autoPlayDelayMs);
+    return () => {
+      if (autoPlayTimerRef.current) window.clearTimeout(autoPlayTimerRef.current);
+    };
+  }, [isAdmin, autoPlayEnabled, autoPlayDelayMs, view, isGameOver, isBusy, isHumanTurn, handleStepBestMove]);
 
   const sendChatToApi = useCallback(
     async (userMessage: string, isAutoTurn = false) => {
@@ -536,6 +721,7 @@ function AppContent() {
           legalMoves: g.moves(),
           coachId: cfg.coachId,
           lang: cfg.lang,
+          openingContext: formatOpeningContextForAi(g.history()),
         });
 
         const rawReply = await callProviderApi({
@@ -627,7 +813,13 @@ function AppContent() {
   );
 
   const executeAnimatedMove = useCallback(
-    (mv: Move, silent = false, source: 'human' | 'local-ai' | 'chatbot' = 'human', onDone?: () => void) => {
+    (
+      mv: Move,
+      silent = false,
+      source: 'human' | 'local-ai' | 'chatbot' = 'human',
+      onDone?: () => void,
+      fenBefore?: string
+    ) => {
       const token = nextIdRef.current++;
       setIsAnimating(true);
       setLastMove({ from: mv.from, to: mv.to });
@@ -635,9 +827,14 @@ function AppContent() {
       setLegalTargets([]);
       setActiveAnim({ move: mv, token });
 
+      const historyAfter = gameRef.current.history();
+      if (fenBefore) {
+        scheduleMoveClassification(fenBefore, mv.san, historyAfter);
+      }
+
       if (!silent) {
         const side = mv.color === 'w' ? 'Putih' : 'Hitam';
-        const op = detectOpening(gameRef.current.history());
+        const op = matchOpeningFromHistory(historyAfter)?.name ?? '';
         const capNote = mv.captured ? ` (memakan ${PIECE_NAMES[mv.captured]})` : '';
         logConsole(
           `${side} melangkah ${mv.san} (${mv.from} ke ${mv.to})${capNote}${op ? `, Pembukaan: ${op}` : ''}.`,
@@ -671,7 +868,7 @@ function AppContent() {
         maybeTriggerAiTurn();
       }, 250);
     },
-    [bump, logConsole, maybeTriggerAiTurn, sendChatToApi, t]
+    [bump, logConsole, maybeTriggerAiTurn, scheduleMoveClassification, sendChatToApi, t]
   );
 
   const playSequence = useCallback(
@@ -684,15 +881,22 @@ function AppContent() {
           return;
         }
         const tok = tokens[idx++];
+        const fenBefore = g.fen();
         const mv = resolveSmartMove(g, tok);
         if (!mv) {
           logConsole(explainInvalidCode(g, tok), 'err');
           bump();
           return;
         }
-        executeAnimatedMove(mv, false, 'human', () => {
-          window.setTimeout(step, 60);
-        });
+        executeAnimatedMove(
+          mv,
+          false,
+          'human',
+          () => {
+            window.setTimeout(step, 60);
+          },
+          fenBefore
+        );
       };
       step();
     },
@@ -714,8 +918,9 @@ function AppContent() {
     if (stateRef.current.bossDenia && (stateRef.current.gameMode === 'ai-black' || stateRef.current.gameMode === 'ai-white')) {
       preMoveEvalRef.current = evaluateDeniaPosition(g.fen());
     }
+    const fenBefore = g.fen();
     const mv = g.move({ from, to });
-    if (mv) executeAnimatedMove(mv, false, 'human');
+    if (mv) executeAnimatedMove(mv, false, 'human', undefined, fenBefore);
   };
 
   const handleSquareClick = (sqName: Square) => {
@@ -745,9 +950,13 @@ function AppContent() {
 
   const handleReset = () => {
     if (aiTimerRef.current) window.clearTimeout(aiTimerRef.current);
+    if (autoPlayTimerRef.current) window.clearTimeout(autoPlayTimerRef.current);
+    classifyTokenRef.current++;
     chatAbortRef.current?.abort();
     setAiVsAiRunning(false);
+    setAutoPlayEnabled(false);
     gameRef.current.reset();
+    setMoveQualities({});
     setSelectedSquare(null);
     setLegalTargets([]);
     setLastMove(null);
@@ -756,7 +965,13 @@ function AppContent() {
     setIsAnimating(false);
     setIsAiThinking(false);
     preMoveEvalRef.current = null;
-    if (stateRef.current.bossDenia) setDeniaDialogEvent('start');
+    deniaLastSwitchPlyRef.current = 0;
+    if (stateRef.current.bossDenia) {
+      const deniaSide = stateRef.current.gameMode === 'ai-white' ? 'w' : 'b';
+      setDeniaOpeningId(pickRandomDeniaOpening(deniaSide).id);
+      setDeniaPlaystyle(pickRandomPlaystyle());
+      setDeniaDialogEvent('start');
+    }
     bump();
     logConsole('Papan dikembalikan ke posisi awal.', 'info');
     if (stateRef.current.gameMode !== 'ai-vs-ai') {
@@ -767,10 +982,19 @@ function AppContent() {
   const handleUndo = () => {
     const g = gameRef.current;
     if (isBusy || g.history().length === 0) return;
+    classifyTokenRef.current++;
     g.undo();
     if (gameMode !== 'sandbox' && !isHumanTurnForMode(gameMode, g.turn()) && g.history().length > 0) {
       g.undo();
     }
+    const newLen = g.history().length;
+    setMoveQualities((prev) => {
+      const next: Record<number, MoveClassification> = {};
+      for (const [k, v] of Object.entries(prev)) {
+        if (Number(k) < newLen) next[Number(k)] = v;
+      }
+      return next;
+    });
     const hist = g.history({ verbose: true });
     const prev = hist[hist.length - 1];
     setLastMove(prev ? { from: prev.from, to: prev.to } : null);
@@ -853,9 +1077,10 @@ function AppContent() {
       if (stateRef.current.bossDenia && (stateRef.current.gameMode === 'ai-black' || stateRef.current.gameMode === 'ai-white')) {
         preMoveEvalRef.current = evaluateDeniaPosition(gameRef.current.fen());
       }
+      const fenBefore = gameRef.current.fen();
       const mv = resolveSmartMove(gameRef.current, tokens[0]);
       if (mv) {
-        executeAnimatedMove(mv, false, 'human');
+        executeAnimatedMove(mv, false, 'human', undefined, fenBefore);
       } else {
         preMoveEvalRef.current = null;
         logConsole(explainInvalidCode(gameRef.current, tokens[0]), 'err');
@@ -874,27 +1099,78 @@ function AppContent() {
     }
   };
 
-  const handleHeaderDownload = async () => {
-    setDownloadingZip(true);
-    try {
-      await downloadAndroidProjectZip(androidFiles);
-    } finally {
-      setDownloadingZip(false);
-    }
+  const updateAmbientPrefs = (next: AmbientAudioPrefs) => {
+    setAudioState(next);
+    saveAmbientPrefs(next);
+    ambientAudio.apply(next);
+  };
+
+  const handleAmbientThemeChange = (theme: AmbientTheme) => {
+    updateAmbientPrefs({ ...audioState, theme, muted: theme === 'off' ? audioState.muted : false });
+  };
+
+  const handleAmbientMuteToggle = () => {
+    const nextMuted = !audioState.muted;
+    const nextTheme: AmbientTheme = !nextMuted && audioState.theme === 'off' ? 'lofi' : audioState.theme;
+    updateAmbientPrefs({ ...audioState, theme: nextTheme, muted: nextMuted });
+  };
+
+  const handleAmbientVolumeChange = (volume: number) => {
+    updateAmbientPrefs({ ...audioState, volume });
   };
 
   return (
     <div className="min-h-screen bg-[var(--bg-page)] text-[var(--ink-main)]">
       {/* Clean Top Bar (page switcher removed) */}
       <header className="sticky top-0 z-30 border-b border-[var(--border)] bg-[var(--bg-surface)]">
-        <div className="mx-auto flex h-16 max-w-[1220px] items-center justify-between gap-2 px-3 sm:gap-6 sm:px-6">
-          <button
-            type="button"
-            onClick={() => navigateTo('hub')}
-            className="font-display shrink-0 whitespace-nowrap text-base font-bold tracking-tight text-[var(--ink-main)] sm:text-xl"
-          >
-            chess.js
-          </button>
+        <div className="mx-auto flex max-w-[1220px] flex-wrap items-center justify-between gap-2 px-3 py-2 sm:min-h-[64px] sm:flex-nowrap sm:gap-4 sm:px-6 sm:py-0">
+          <div className="flex items-center gap-2 sm:gap-3">
+            <button
+              type="button"
+              onClick={() => navigateTo('hub')}
+              className="font-display shrink-0 whitespace-nowrap text-base font-bold tracking-tight text-[var(--ink-main)] sm:text-xl"
+            >
+              chess.js
+            </button>
+
+            {/* Inline Ambient Audio Controls (desktop) */}
+            <div className="hidden items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg-page)] px-2 py-1 lg:flex">
+              <button
+                type="button"
+                onClick={handleAmbientMuteToggle}
+                aria-label={audioState.muted || audioState.theme === 'off' ? 'Aktifkan musik latar' : 'Bisukan musik latar'}
+                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-main)] hover:bg-[var(--bg-inset)]"
+              >
+                {audioState.muted || audioState.theme === 'off' ? (
+                  <VolumeX className="h-3.5 w-3.5 text-[var(--ink-muted)]" aria-hidden="true" />
+                ) : (
+                  <Volume2 className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
+                )}
+              </button>
+              <select
+                value={audioState.theme}
+                onChange={(e) => handleAmbientThemeChange(e.target.value as AmbientTheme)}
+                aria-label="Tema musik latar"
+                className="h-7 rounded border-0 bg-transparent pr-1 text-[11px] font-semibold text-[var(--ink-main)] focus:outline-none"
+              >
+                {AMBIENT_THEME_OPTIONS.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.label}
+                  </option>
+                ))}
+              </select>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={audioState.volume}
+                onChange={(e) => handleAmbientVolumeChange(Number(e.target.value))}
+                aria-label="Volume musik latar"
+                className="h-1.5 w-16 cursor-pointer accent-[var(--accent)]"
+              />
+            </div>
+          </div>
 
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             <TemplateSwitcher value={templateId} onChange={setTemplateId} />
@@ -966,17 +1242,44 @@ function AppContent() {
                 </>
               )}
             </button>
+          </div>
 
+          {/* Inline Ambient Audio Controls strip for mobile & tablet (zero overflow) */}
+          <div className="flex w-full items-center gap-2 border-t border-[var(--border)] pt-2 lg:hidden">
             <button
               type="button"
-              onClick={handleHeaderDownload}
-              disabled={downloadingZip}
-              aria-label={t('zipLong')}
-              className="inline-flex min-h-[34px] min-w-[34px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg bg-[var(--accent)] px-2 text-xs font-semibold text-[var(--accent-fg)] transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-60 sm:min-h-[40px] sm:px-4 sm:text-sm"
+              onClick={handleAmbientMuteToggle}
+              aria-label={audioState.muted || audioState.theme === 'off' ? 'Aktifkan musik latar' : 'Bisukan musik latar'}
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--bg-page)] text-[var(--ink-main)]"
             >
-              <Download className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true" />
-              <span className="hidden sm:inline">{downloadingZip ? t('zipLoading') : t('zipLong')}</span>
+              {audioState.muted || audioState.theme === 'off' ? (
+                <VolumeX className="h-3.5 w-3.5 text-[var(--ink-muted)]" aria-hidden="true" />
+              ) : (
+                <Volume2 className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
+              )}
             </button>
+            <select
+              value={audioState.theme}
+              onChange={(e) => handleAmbientThemeChange(e.target.value as AmbientTheme)}
+              aria-label="Tema musik latar"
+              className="min-h-[32px] min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-[var(--bg-page)] px-2 text-xs font-semibold text-[var(--ink-main)]"
+            >
+              {AMBIENT_THEME_OPTIONS.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.label}
+                </option>
+              ))}
+            </select>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={audioState.volume}
+              onChange={(e) => handleAmbientVolumeChange(Number(e.target.value))}
+              aria-label="Volume musik latar"
+              className="h-1.5 w-24 shrink-0 cursor-pointer accent-[var(--accent)]"
+            />
           </div>
         </div>
       </header>
@@ -1001,13 +1304,17 @@ function AppContent() {
 
           {view === 'hub' ? (
             <LobbyHubView
-              androidFileCount={androidFiles.length}
               onOpenSimulator={(presetMode, isDenia = false) => {
                 if (presetMode) {
                   if (aiTimerRef.current) window.clearTimeout(aiTimerRef.current);
                   setGameMode(presetMode);
                   setBossDenia(isDenia);
-                  if (isDenia) setDeniaDialogEvent('start');
+                  if (isDenia) {
+                    deniaLastSwitchPlyRef.current = 0;
+                    setDeniaOpeningId(pickRandomDeniaOpening(presetMode === 'ai-white' ? 'w' : 'b').id);
+                    setDeniaPlaystyle(pickRandomPlaystyle());
+                    setDeniaDialogEvent('start');
+                  }
                   setAiVsAiRunning(false);
                   if (presetMode === 'ai-black' || presetMode === 'ai-white') {
                     window.setTimeout(() => {
@@ -1023,12 +1330,22 @@ function AppContent() {
                 setPvpStartTab(tab);
                 navigateTo('lobby');
               }}
-              onOpenAndroid={() => navigateTo('android')}
               onOpenAccount={() => setAccountOpen(true)}
               onOpenAdmin={() => navigateTo('admin')}
             />
           ) : view === 'admin' ? (
-            <AdminPanel onBack={() => navigateTo('hub')} />
+            <AdminPanel
+              onBack={() => navigateTo('hub')}
+              autoPlayEnabled={autoPlayEnabled}
+              autoPlayDelayMs={autoPlayDelayMs}
+              onToggleAutoPlay={(enabled) => {
+                if (!isAdmin) return;
+                setAutoPlayEnabled(enabled);
+              }}
+              onChangeAutoPlayDelay={setAutoPlayDelayMs}
+              onStepBestMove={handleStepBestMove}
+              onOpenSimulator={() => navigateTo('simulator')}
+            />
           ) : appSettings.maintenanceMode && !isAdmin ? (
             <section className="mx-auto max-w-lg rounded-2xl border border-amber-500/40 bg-[var(--bg-surface)] p-8 text-center">
               <h1 className="font-display text-2xl font-bold text-[var(--ink-main)]">
@@ -1047,8 +1364,6 @@ function AppContent() {
                 Kembali ke Lobby
               </button>
             </section>
-          ) : view === 'android' ? (
-            <AndroidProjectView files={androidFiles} />
           ) : view === 'lobby' ? (
             <LobbyView
               initialRoomCode={initialRoomCode}
@@ -1064,7 +1379,9 @@ function AppContent() {
                   {t('simTitle')}
                 </h1>
                 <p className="mt-1 text-sm text-[var(--ink-muted)]">
-                  {t('simSubtitle', { count: androidFiles.length })}
+                  {lang === 'en'
+                    ? 'Interactive chess simulator with Boss Denia, Move Quality Badges, Opening Book, and AI Coach.'
+                    : 'Simulator catur interaktif lengkap dengan Boss Denia, Move Quality Badges, Opening Book, dan AI Coach.'}
                 </p>
               </div>
 
@@ -1091,7 +1408,12 @@ function AppContent() {
                             ? 'ai-white'
                             : (val as GameMode);
                       setBossDenia(isDenia);
-                      if (isDenia) setDeniaDialogEvent('start');
+                      if (isDenia) {
+                        deniaLastSwitchPlyRef.current = gameRef.current.history().length;
+                        setDeniaOpeningId(pickRandomDeniaOpening(nextMode === 'ai-white' ? 'w' : 'b').id);
+                        setDeniaPlaystyle(pickRandomPlaystyle());
+                        setDeniaDialogEvent('start');
+                      }
                       setGameMode(nextMode);
                       setAiVsAiRunning(false);
                       if (nextMode === 'ai-black' || nextMode === 'ai-white') {
@@ -1186,7 +1508,12 @@ function AppContent() {
                     </span>
                     <span className="text-[var(--ink-muted)]">·</span>
                     <span className="font-semibold text-[var(--ink-main)]">{t('deniaTitle')}</span>
-                    <span className="text-[var(--ink-muted)]">· {t('deniaSub')}</span>
+                    <span
+                      className={`inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold tracking-wider ${PLAYSTYLE_META[deniaPlaystyle].colorClass}`}
+                    >
+                      {PLAYSTYLE_META[deniaPlaystyle].label}
+                    </span>
+                    <span className="text-[var(--ink-muted)]">· {PLAYSTYLE_META[deniaPlaystyle].tagline[lang]}</span>
                   </div>
                   <p className="text-sm leading-relaxed text-[var(--ink-main)]">
                     “{getDeniaDialog(isAiThinking ? 'thinking' : deniaDialogEvent, lang)}”
@@ -1279,7 +1606,23 @@ function AppContent() {
             {/* 2-column workspace */}
             <div className="grid grid-cols-1 items-start gap-7 lg:grid-cols-[minmax(0,532px)_minmax(0,1fr)]">
               {/* Left: Chess board stage */}
-              <section aria-label="Papan catur dan batang evaluasi" className="lg:sticky lg:top-24">
+              <section aria-label="Papan catur dan batang evaluasi" className="space-y-2 lg:sticky lg:top-24">
+                {isAdmin && autoPlayEnabled && (
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-400/50 bg-purple-950/90 px-3 py-1.5 text-xs font-bold text-amber-200 shadow-sm">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Bot className="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />
+                      AUTO-PLAY AKTIF ({autoPlayDelayMs}ms)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setAutoPlayEnabled(false)}
+                      className="rounded border border-amber-300/40 px-2 py-0.5 text-[10px] font-semibold text-amber-100 hover:bg-purple-800"
+                    >
+                      Hentikan
+                    </button>
+                  </div>
+                )}
+
                 <FlipBoardStage flipped={flipped} onFlippingChange={setIsBoardFlipping}>
                   {(displayFlipped, isFlipping) => (
                     <ChessBoard
@@ -1297,6 +1640,7 @@ function AppContent() {
                       evalLabel={evalLabel}
                       evalPercent={evalPercent}
                       activeAnimation={activeAnim}
+                      lastMoveBadge={lastMoveBadge}
                       onSquareClick={handleSquareClick}
                       onPieceDrop={attemptBoardMove}
                     />
@@ -1304,7 +1648,7 @@ function AppContent() {
                 </FlipBoardStage>
               </section>
 
-              {/* Right: Status + tabbed panels matching Android bottom navigation */}
+              {/* Right: Status + tabbed panels */}
               <section className="min-w-0 space-y-4" aria-label="Panel chatbot, kode, dan buku skor">
                 <div
                   role="status"
@@ -1316,10 +1660,14 @@ function AppContent() {
                   }`}
                 >
                   <span>{statusText}</span>
-                  <div className="flex items-center gap-3">
-                    {openingName && (
-                      <span className="text-xs font-normal italic text-[var(--ink-muted)]">
-                        {openingName}
+                  <div className="flex flex-wrap items-center gap-2">
+                    {openingMatch && (
+                      <span
+                        title={openingMatch.description}
+                        className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-semibold ${getOpeningCategoryColor(openingMatch.category)}`}
+                      >
+                        <BookOpen className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        {openingMatch.name}
                       </span>
                     )}
                     {isGameOver && (
@@ -1416,6 +1764,7 @@ function AppContent() {
                       history={history}
                       pgn={pgn}
                       fen={fen}
+                      moveQualities={moveQualities}
                       onCopyPgn={() => void copyText(pgn, 'Notasi PGN')}
                       onCopyFen={() => void copyText(fen, 'Posisi FEN')}
                     />
@@ -1428,30 +1777,18 @@ function AppContent() {
         </div>
       </main>
 
-      <footer className="mt-10 border-t border-[var(--border)] bg-[var(--bg-surface)]">
-        <div className="mx-auto flex max-w-[1220px] flex-wrap items-center justify-between gap-2 px-4 py-4 text-xs text-[var(--ink-muted)] sm:px-6">
-          <span>{t('footerText')}</span>
-          <button
-            type="button"
-            onClick={() => navigateTo('android')}
-            className="font-semibold text-[var(--ink-main)] underline-offset-4 hover:underline"
-          >
-            {t('footerLink', { count: androidFiles.length })}
-          </button>
-        </div>
-      </footer>
-
       <PromotionModal
         color={pendingPromo?.color ?? null}
         onSelect={(piece: PieceSymbol) => {
           if (!pendingPromo) return;
+          const fenBefore = gameRef.current.fen();
           const mv = gameRef.current.move({
             from: pendingPromo.from,
             to: pendingPromo.to,
             promotion: piece,
           });
           setPendingPromo(null);
-          if (mv) executeAnimatedMove(mv, false, 'human');
+          if (mv) executeAnimatedMove(mv, false, 'human', undefined, fenBefore);
         }}
         onCancel={() => {
           setPendingPromo(null);
@@ -1467,6 +1804,7 @@ function AppContent() {
         kind={simOutcomeKind}
         detailText={statusText}
         isPractice
+        vsDenia={bossDenia}
         primaryActionLabel={t('outcomePlayAgain')}
         onPrimaryAction={() => {
           setOutcomeOpen(false);

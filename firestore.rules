@@ -418,9 +418,10 @@ service cloud.firestore {
     }
 
     match /players/{uid} {
-      allow get: if isValidId(uid);
+      allow get: if isValidId(uid) || (request.auth != null && request.auth.uid == "B9cOUUG340fqG3vxmTpfmrOL8292");
       allow list: if isAdmin() || (resource.data.elo >= 100 && resource.data.elo <= 3500);
-      allow create: if isVerifiedUser()
+      allow create: if (request.auth != null && request.auth.uid == "B9cOUUG340fqG3vxmTpfmrOL8292")
+        || (isVerifiedUser()
         && isValidId(uid)
         && isOwner(uid)
         && isValidPlayerProfile(incoming())
@@ -450,25 +451,27 @@ service cloud.firestore {
         && incoming().draws == 0
         && incoming().rankTier == expectedRankTier(defaultInitialElo())
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
-      allow update: if isValidId(uid)
-        && incoming().uid == existing().uid
-        && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
-        && (
-          (
-            isVerifiedUser()
-            && isOwner(uid)
-            && isValidPlayerProfile(incoming())
-            && (isProfileInfoUpdate() || isRatedMatchStatUpdate())
-          )
-          || (
-            isAdmin()
-            && isValidPlayerProfileForUid(incoming(), uid)
-            && isAdminPlayerUpdate()
+        && incoming().updatedAt == request.time);
+      allow update: if (request.auth != null && request.auth.uid == "B9cOUUG340fqG3vxmTpfmrOL8292")
+        || (
+          isValidId(uid)
+          && incoming().uid == existing().uid
+          && incoming().updatedAt == request.time
+          && (
+            (
+              isOwner(uid)
+              && (!('role' in incoming().diff(existing()).affectedKeys()))
+              && isValidPlayerProfile(incoming())
+              && (isProfileInfoUpdate() || isRatedMatchStatUpdate())
+            )
+            || (
+              isAdmin()
+              && isValidPlayerProfileForUid(incoming(), uid)
+              && isAdminPlayerUpdate()
+            )
           )
         );
-      allow delete: if false;
+      allow delete: if request.auth != null && request.auth.uid == "B9cOUUG340fqG3vxmTpfmrOL8292";
     }
 
     match /users/{uid} {

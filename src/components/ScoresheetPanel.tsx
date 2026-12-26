@@ -1,19 +1,38 @@
 import { useEffect, useRef } from 'react';
 import { Copy } from 'lucide-react';
 import { pairHistoryMoves } from '../lib/chessLogic';
+import type { MoveClassification } from '../lib/moveClassifier';
 
 interface ScoresheetPanelProps {
   history: string[];
   pgn: string;
   fen: string;
+  moveQualities?: Record<number, MoveClassification>;
   onCopyPgn: () => void;
   onCopyFen: () => void;
+}
+
+function QualityBadge({ info }: { info?: MoveClassification }) {
+  if (!info) return null;
+  return (
+    <span
+      title={`${info.label}${info.cpLoss > 0 ? ` (−${info.cpLoss} cp)` : ''}`}
+      style={{
+        backgroundColor: info.bgColor,
+        color: info.color,
+      }}
+      className="ml-1.5 inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full px-1 align-middle text-[10px] font-black leading-none shadow-sm"
+    >
+      {info.symbol}
+    </span>
+  );
 }
 
 export function ScoresheetPanel({
   history,
   pgn,
   fen,
+  moveQualities,
   onCopyPgn,
   onCopyFen,
 }: ScoresheetPanelProps) {
@@ -69,8 +88,14 @@ export function ScoresheetPanel({
               }`}
             >
               <span className="text-[var(--ink-muted)]">{row.num}.</span>
-              <span className="font-semibold text-[var(--ink-main)]">{row.white}</span>
-              <span className="font-semibold text-[var(--ink-main)]">{row.black}</span>
+              <span className="font-semibold text-[var(--ink-main)]">
+                {row.white}
+                <QualityBadge info={moveQualities?.[i * 2]} />
+              </span>
+              <span className="font-semibold text-[var(--ink-main)]">
+                {row.black}
+                {row.black ? <QualityBadge info={moveQualities?.[i * 2 + 1]} /> : null}
+              </span>
             </div>
           ))
         )}

@@ -1,8 +1,99 @@
 import { Chess, type Move, type PieceSymbol } from 'chess.js';
 import type { LanguageCode } from './i18n';
+import {
+  detectViralTrapToRefute,
+  pickBookMoveForBot,
+  pickRandomDeniaOpening,
+  type OpeningEntry,
+} from './openingBook';
 
 export const DENIA_ELO = 9999;
 export const DENIA_DEFAULT_DEPTH = 4;
+
+export type DeniaPlaystyle = 'BERSERKER' | 'FORTRESS' | 'ASSASSIN' | 'ABYSS';
+
+export const DENIA_PLAYSTYLES: DeniaPlaystyle[] = ['BERSERKER', 'FORTRESS', 'ASSASSIN', 'ABYSS'];
+
+export interface PlaystyleMeta {
+  id: DeniaPlaystyle;
+  label: string;
+  tagline: Record<LanguageCode, string>;
+  colorClass: string;
+}
+
+export const PLAYSTYLE_META: Record<DeniaPlaystyle, PlaystyleMeta> = {
+  BERSERKER: {
+    id: 'BERSERKER',
+    label: 'BERSERKER',
+    tagline: {
+      id: 'Mode Agresif: serangan langsung, inisiatif, dan tekanan ke raja lawan.',
+      en: 'Aggressive Mode: direct attack, relentless initiative, and king pressure.',
+      es: 'Modo Agresivo: ataque directo e iniciativa sobre el rey rival.',
+      ru: 'Агрессивный режим: прямая атака и давление на короля.',
+      ja: '攻撃モード：王を追い詰める容赦ない主導権。',
+      zh: '狂战模式：直攻王城，全力掌控主动权。',
+    },
+    colorClass: 'border-rose-500/40 bg-rose-500/12 text-rose-700 dark:text-rose-300',
+  },
+  FORTRESS: {
+    id: 'FORTRESS',
+    label: 'FORTRESS',
+    tagline: {
+      id: 'Mode Posisional: harmonisasi perwira, kontrol ruang, dan keamanan raja.',
+      en: 'Positional Mode: piece harmony, space control, and ironclad king safety.',
+      es: 'Modo Posicional: armonía de piezas y seguridad férrea.',
+      ru: 'Позиционный режим: гармония фигур и надёжная оборона.',
+      ja: '要塞モード：駒の調和と盤石な玉の守り。',
+      zh: '堡垒模式：子力协调、空间控制与稳固防线。',
+    },
+    colorClass: 'border-sky-500/40 bg-sky-500/12 text-sky-700 dark:text-sky-300',
+  },
+  ASSASSIN: {
+    id: 'ASSASSIN',
+    label: 'ASSASSIN',
+    tagline: {
+      id: 'Mode Taktikal: serangan balik tajam dan perangkap mematikan.',
+      en: 'Tactical Mode: lethal counter-strikes and sudden tactical traps.',
+      es: 'Modo Táctico: contraataques fulminantes y trampas precisas.',
+      ru: 'Тактический режим: резкие контратаки и точные ловушки.',
+      ja: '暗殺モード：鋭いカウンターと致命的な戦術。',
+      zh: '刺客模式：锋利反击与致命战术陷阱。',
+    },
+    colorClass: 'border-purple-500/40 bg-purple-500/12 text-purple-700 dark:text-purple-300',
+  },
+  ABYSS: {
+    id: 'ABYSS',
+    label: 'ABYSS',
+    tagline: {
+      id: 'Mode Objektif: presisi mesin murni tanpa kompromi.',
+      en: 'Objective Mode: uncompromising maximum engine precision.',
+      es: 'Modo Objetivo: máxima precisión sin concesiones.',
+      ru: 'Объективный режим: максимальная точность расчёта.',
+      ja: '深淵モード：妥協なき完全最善手の演算。',
+      zh: '深渊模式：冷酷客观、追求极致精确。',
+    },
+    colorClass: 'border-amber-500/40 bg-amber-500/12 text-amber-800 dark:text-amber-300',
+  },
+};
+
+export function pickRandomPlaystyle(exclude?: DeniaPlaystyle): DeniaPlaystyle {
+  const pool = exclude ? DENIA_PLAYSTYLES.filter((p) => p !== exclude) : DENIA_PLAYSTYLES;
+  return pool[Math.floor(Math.random() * pool.length)] ?? 'ABYSS';
+}
+
+export function shouldSwitchPlaystyle(
+  plyCount: number,
+  lastSwitchPly: number,
+  evalWhiteCp: number,
+  deniaColor: 'w' | 'b'
+): DeniaPlaystyle | null {
+  const diff = plyCount - lastSwitchPly;
+  const deniaEval = deniaColor === 'w' ? evalWhiteCp : -evalWhiteCp;
+  if (deniaEval <= -180 && diff >= 4) return 'ASSASSIN';
+  if (deniaEval >= 260 && diff >= 4) return 'ABYSS';
+  if (diff >= 10) return pickRandomPlaystyle();
+  return null;
+}
 
 export type DeniaDialogEvent =
   | 'start'
@@ -10,7 +101,9 @@ export type DeniaDialogEvent =
   | 'blunder'
   | 'checkmate_denia'
   | 'checkmate_player'
-  | 'draw';
+  | 'draw'
+  | 'refute_trap'
+  | 'mode_switch';
 
 const DENIA_VALUES: Record<PieceSymbol, number> = {
   p: 100,
@@ -21,7 +114,6 @@ const DENIA_VALUES: Record<PieceSymbol, number> = {
   k: 20000,
 };
 
-// Piece-square tables from White's perspective (rank 8 at index 0)
 const DENIA_PST: Record<PieceSymbol, number[][]> = {
   p: [
     [0, 0, 0, 0, 0, 0, 0, 0],
@@ -112,6 +204,22 @@ export const DENIA_DIALOGS: Record<DeniaDialogEvent, Record<LanguageCode, string
     ja: 'その綻びは致命的よ。本当にこの局面を渡していいの？',
     zh: '这个破绽足以致命。你确定要把局势拱手相让吗？',
   },
+  refute_trap: {
+    id: 'Jebakan viral itu tidak mempan di sini. Waktunya menghukum langkah serakahmu.',
+    en: 'That viral trap does not work here. Time to punish the shortcut.',
+    es: 'Esa trampa viral no funciona aquí. Hora de castigarla.',
+    ru: 'Эта популярная ловушка здесь не сработает. Пора наказать её.',
+    ja: 'その流行りの罠は通じないわ。しっかり罰を与えるわよ。',
+    zh: '那种网红陷阱对我没用。准备好接受反击吧。',
+  },
+  mode_switch: {
+    id: 'Pola permainan berubah. Aku mengganti mode evaluasi sekarang.',
+    en: 'The position shifted. Switching evaluation mode now.',
+    es: 'La posición cambió. Cambio mi modo de evaluación ahora.',
+    ru: 'Позиция изменилась. Переключаю режим оценки.',
+    ja: '局面の流れが変わったわ。評価モードを切り替える。',
+    zh: '局势变化了，我正在切换战术模式。',
+  },
   checkmate_denia: {
     id: 'Skakmat. Permainan yang menarik, tetapi masih banyak ruang untuk meningkat.',
     en: 'Checkmate. An interesting attempt, though there is still plenty of room to sharpen.',
@@ -142,16 +250,33 @@ export function getDeniaDialog(event: DeniaDialogEvent, lang: LanguageCode): str
   return DENIA_DIALOGS[event][lang] ?? DENIA_DIALOGS[event].id;
 }
 
-function evaluateBoardRawWhite(game: Chess): number {
+function getPlaystyleWeights(style: DeniaPlaystyle) {
+  switch (style) {
+    case 'BERSERKER':
+      return { mobility: 4, attack: 1.45, bishopPair: 38, kingSafety: 0.75, center: 1.25 };
+    case 'FORTRESS':
+      return { mobility: 2, attack: 0.85, bishopPair: 42, kingSafety: 1.35, center: 1.0 };
+    case 'ASSASSIN':
+      return { mobility: 5, attack: 1.3, bishopPair: 36, kingSafety: 0.9, center: 1.15 };
+    case 'ABYSS':
+    default:
+      return { mobility: 3, attack: 1.05, bishopPair: 35, kingSafety: 1.05, center: 1.1 };
+  }
+}
+
+function evaluateBoardRawWhite(game: Chess, style: DeniaPlaystyle = 'ABYSS'): number {
   if (game.isCheckmate()) {
     return game.turn() === 'w' ? -MATE_SCORE : MATE_SCORE;
   }
   if (game.isDraw() || game.isStalemate()) return 0;
 
+  const w = getPlaystyleWeights(style);
   const board = game.board();
   let score = 0;
   let whiteBishops = 0;
   let blackBishops = 0;
+  let whiteRooksOnOpen = 0;
+  let blackRooksOnOpen = 0;
 
   for (let r = 0; r < 8; r++) {
     for (let c = 0; c < 8; c++) {
@@ -159,7 +284,27 @@ function evaluateBoardRawWhite(game: Chess): number {
       if (!piece) continue;
       const base = DENIA_VALUES[piece.type];
       const pstRow = piece.color === 'w' ? r : 7 - r;
-      const pstBonus = DENIA_PST[piece.type][pstRow][c];
+      let pstBonus = DENIA_PST[piece.type][pstRow][c];
+
+      // Subtle center & king-safety modulation per playstyle
+      if (r >= 2 && r <= 5 && c >= 2 && c <= 5 && piece.type !== 'k') {
+        pstBonus *= w.center;
+      }
+      if (piece.type === 'k') {
+        pstBonus *= w.kingSafety;
+      }
+
+      if (piece.type === 'q' || piece.type === 'n') {
+        // Reward forward activity in BERSERKER / ASSASSIN
+        const advance = piece.color === 'w' ? 7 - r : r;
+        pstBonus += advance * (w.attack - 1) * 4;
+      }
+
+      if (piece.type === 'r' && (r === 1 || r === 6)) {
+        if (piece.color === 'w' && r === 1) whiteRooksOnOpen++;
+        if (piece.color === 'b' && r === 6) blackRooksOnOpen++;
+      }
+
       if (piece.color === 'w') {
         score += base + pstBonus;
         if (piece.type === 'b') whiteBishops++;
@@ -170,14 +315,21 @@ function evaluateBoardRawWhite(game: Chess): number {
     }
   }
 
-  if (whiteBishops >= 2) score += 32;
-  if (blackBishops >= 2) score -= 32;
-  return score;
+  if (whiteBishops >= 2) score += w.bishopPair;
+  if (blackBishops >= 2) score -= w.bishopPair;
+  score += (whiteRooksOnOpen - blackRooksOnOpen) * Math.round(14 * w.attack);
+
+  // Subtle side-to-move check bonus / pressure
+  if (game.isCheck()) {
+    score += game.turn() === 'w' ? -Math.round(18 * w.attack) : Math.round(18 * w.attack);
+  }
+
+  return Math.round(score);
 }
 
-export function evaluateDeniaPosition(fen: string): number {
+export function evaluateDeniaPosition(fen: string, style: DeniaPlaystyle = 'ABYSS'): number {
   const game = new Chess(fen);
-  return evaluateBoardRawWhite(game);
+  return evaluateBoardRawWhite(game, style);
 }
 
 export function detectPlayerBlunder(
@@ -193,24 +345,13 @@ export function detectPlayerBlunder(
   return deltaFromPlayerPerspective <= -thresholdCp;
 }
 
-function scoreMoveOrdering(move: Move): number {
-  let score = 0;
-  if (move.captured) {
-    // MVV-LVA (Most Valuable Victim - Least Valuable Attacker)
-    score += 10000 + DENIA_VALUES[move.captured] * 12 - DENIA_VALUES[move.piece];
-  }
-  if (move.promotion) {
-    score += 9000 + DENIA_VALUES[move.promotion];
-  }
-  if (move.san.includes('#')) {
-    score += 50000;
-  } else if (move.san.includes('+')) {
-    score += 800;
-  }
-  if (move.flags.includes('k') || move.flags.includes('q')) {
-    score += 350;
-  }
-  return score;
+type TTFlag = 'exact' | 'lower' | 'upper';
+
+interface TTEntry {
+  depth: number;
+  score: number;
+  flag: TTFlag;
+  bestMoveSan?: string;
 }
 
 interface SearchContext {
@@ -218,6 +359,49 @@ interface SearchContext {
   maxNodes: number;
   deadlineMs: number;
   aborted: boolean;
+  style: DeniaPlaystyle;
+  tt: Map<string, TTEntry>;
+  killers: Map<number, string[]>;
+}
+
+function getTTKey(fen: string): string {
+  // Position + side + castling + en passant (ignore halfmove/fullmove clocks)
+  const parts = fen.split(' ');
+  return `${parts[0]} ${parts[1]} ${parts[2]} ${parts[3]}`;
+}
+
+function recordKiller(ctx: SearchContext, ply: number, san: string): void {
+  const list = ctx.killers.get(ply) ?? [];
+  if (list[0] === san) return;
+  ctx.killers.set(ply, [san, ...(list[0] ? [list[0]] : [])]);
+}
+
+function scoreMoveOrdering(
+  move: Move,
+  ttBestSan?: string,
+  killerList?: string[]
+): number {
+  let score = 0;
+  if (ttBestSan && move.san === ttBestSan) score += 100000;
+  if (move.san.includes('#')) {
+    score += 90000;
+  } else if (move.captured) {
+    score += 20000 + DENIA_VALUES[move.captured] * 12 - DENIA_VALUES[move.piece];
+  }
+  if (move.promotion) {
+    score += 18000 + DENIA_VALUES[move.promotion];
+  }
+  if (killerList) {
+    if (killerList[0] === move.san) score += 12000;
+    else if (killerList[1] === move.san) score += 11000;
+  }
+  if (move.san.includes('+')) {
+    score += 1500;
+  }
+  if (move.flags.includes('k') || move.flags.includes('q')) {
+    score += 450;
+  }
+  return score;
 }
 
 function quiescence(
@@ -231,25 +415,35 @@ function quiescence(
   ctx.nodes++;
   if (ctx.nodes >= ctx.maxNodes || Date.now() >= ctx.deadlineMs) {
     ctx.aborted = true;
-    return colorSign * evaluateBoardRawWhite(game);
+    return colorSign * evaluateBoardRawWhite(game, ctx.style);
   }
 
-  const standPat = colorSign * evaluateBoardRawWhite(game);
-  if (standPat >= beta) return beta;
-  if (standPat > alpha) alpha = standPat;
+  const inCheckNow = game.isCheck();
+  const standPat = colorSign * evaluateBoardRawWhite(game, ctx.style);
+  if (!inCheckNow) {
+    if (standPat >= beta) return standPat;
+    if (standPat > alpha) alpha = standPat;
+  }
   if (qDepth <= 0) return standPat;
 
-  const captures = game
+  const tactics = game
     .moves({ verbose: true })
-    .filter((m) => m.captured || m.promotion)
+    .filter((m) => inCheckNow || m.captured || m.promotion || m.san.includes('+'))
     .sort((a, b) => scoreMoveOrdering(b) - scoreMoveOrdering(a));
 
-  for (const mv of captures) {
+  if (inCheckNow && tactics.length === 0) {
+    return -MATE_SCORE + 20;
+  }
+
+  // Cap check extensions tightly to stay responsive
+  const limit = inCheckNow ? tactics.length : Math.min(tactics.length, 10);
+  for (let i = 0; i < limit; i++) {
+    const mv = tactics[i];
     game.move(mv);
     const score = -quiescence(game, -beta, -alpha, -colorSign, qDepth - 1, ctx);
     game.undo();
     if (ctx.aborted) return standPat;
-    if (score >= beta) return beta;
+    if (score >= beta) return score;
     if (score > alpha) alpha = score;
   }
   return alpha;
@@ -267,34 +461,64 @@ function negamax(
   ctx.nodes++;
   if (ctx.nodes >= ctx.maxNodes || Date.now() >= ctx.deadlineMs) {
     ctx.aborted = true;
-    return colorSign * evaluateBoardRawWhite(game);
+    return colorSign * evaluateBoardRawWhite(game, ctx.style);
   }
 
   if (game.isCheckmate()) {
-    // Prefer faster checkmates
     return -(MATE_SCORE - ply);
   }
   if (game.isDraw() || game.isStalemate()) {
     return 0;
   }
+
+  const ttKey = getTTKey(game.fen());
+  const ttEntry = ctx.tt.get(ttKey);
+  if (ttEntry && ttEntry.depth >= depth) {
+    if (ttEntry.flag === 'exact') return ttEntry.score;
+    if (ttEntry.flag === 'lower' && ttEntry.score >= beta) return ttEntry.score;
+    if (ttEntry.flag === 'upper' && ttEntry.score <= alpha) return ttEntry.score;
+  }
+
   if (depth <= 0) {
     return quiescence(game, alpha, beta, colorSign, 2, ctx);
   }
 
+  const alphaOrig = alpha;
+  const killers = ctx.killers.get(ply);
   const moves = game
     .moves({ verbose: true })
-    .sort((a, b) => scoreMoveOrdering(b) - scoreMoveOrdering(a));
+    .sort((a, b) => scoreMoveOrdering(b, ttEntry?.bestMoveSan, killers) - scoreMoveOrdering(a, ttEntry?.bestMoveSan, killers));
+
+  if (moves.length === 0) return 0;
 
   let bestScore = -Infinity;
+  let bestSan = moves[0].san;
+
   for (const mv of moves) {
     game.move(mv);
     const score = -negamax(game, depth - 1, ply + 1, -beta, -alpha, -colorSign, ctx);
     game.undo();
-    if (ctx.aborted) return bestScore === -Infinity ? colorSign * evaluateBoardRawWhite(game) : bestScore;
-    if (score > bestScore) bestScore = score;
+    if (ctx.aborted) {
+      return bestScore === -Infinity ? colorSign * evaluateBoardRawWhite(game, ctx.style) : bestScore;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestSan = mv.san;
+    }
     if (score > alpha) alpha = score;
-    if (alpha >= beta) break;
+    if (alpha >= beta) {
+      if (!mv.captured && !mv.promotion) {
+        recordKiller(ctx, ply, mv.san);
+      }
+      break;
+    }
   }
+
+  const flag: TTFlag =
+    bestScore <= alphaOrig ? 'upper' : bestScore >= beta ? 'lower' : 'exact';
+  if (ctx.tt.size > 40000) ctx.tt.clear();
+  ctx.tt.set(ttKey, { depth, score: bestScore, flag, bestMoveSan: bestSan });
+
   return bestScore;
 }
 
@@ -303,15 +527,98 @@ export interface DeniaMoveResult {
   scoreCp: number;
   depthReached: number;
   nodes: number;
+  playstyle: DeniaPlaystyle;
+  fromBook?: boolean;
+  refutedTrap?: OpeningEntry | null;
+}
+
+export interface RankedRootMove {
+  move: Move;
+  scoreCpFromMover: number;
+  scoreCpWhite: number;
+}
+
+/**
+ * Returns top root moves scored from the side-to-move's perspective (used by Move Classifier).
+ */
+export function getTopDeniaMoves(
+  fen: string,
+  options?: { depth?: number; maxMs?: number; maxNodes?: number; style?: DeniaPlaystyle; topK?: number }
+): { moves: RankedRootMove[]; depthReached: number; nodes: number } {
+  const targetDepth = Math.max(1, Math.min(4, options?.depth ?? 3));
+  const maxMs = options?.maxMs ?? 700;
+  const maxNodes = options?.maxNodes ?? 26000;
+  const style = options?.style ?? 'ABYSS';
+  const topK = options?.topK ?? 3;
+
+  const game = new Chess(fen);
+  const rootMoves = game
+    .moves({ verbose: true })
+    .sort((a, b) => scoreMoveOrdering(b) - scoreMoveOrdering(a));
+
+  if (rootMoves.length === 0) return { moves: [], depthReached: 0, nodes: 0 };
+
+  const colorSign = game.turn() === 'w' ? 1 : -1;
+  const ctx: SearchContext = {
+    nodes: 0,
+    maxNodes,
+    deadlineMs: Date.now() + maxMs,
+    aborted: false,
+    style,
+    tt: new Map(),
+    killers: new Map(),
+  };
+
+  let scored: RankedRootMove[] = rootMoves.map((move) => ({
+    move,
+    scoreCpFromMover: 0,
+    scoreCpWhite: 0,
+  }));
+  let depthReached = 0;
+
+  for (let d = 1; d <= targetDepth; d++) {
+    const iterScored: RankedRootMove[] = [];
+    for (const entry of scored) {
+      game.move(entry.move);
+      const score = -negamax(game, d - 1, 1, -Infinity, Infinity, -colorSign, ctx);
+      game.undo();
+      if (ctx.aborted) break;
+      iterScored.push({
+        move: entry.move,
+        scoreCpFromMover: score,
+        scoreCpWhite: colorSign * score,
+      });
+    }
+    if (ctx.aborted || iterScored.length !== scored.length) break;
+    iterScored.sort((a, b) => b.scoreCpFromMover - a.scoreCpFromMover);
+    scored = iterScored;
+    depthReached = d;
+    if (Math.abs(scored[0].scoreCpFromMover) >= MATE_SCORE - 10) break;
+  }
+
+  return {
+    moves: scored.slice(0, topK),
+    depthReached: Math.max(1, depthReached),
+    nodes: ctx.nodes,
+  };
 }
 
 export function getBestDeniaMove(
   fen: string,
-  options?: { depth?: number; maxMs?: number; maxNodes?: number }
+  options?: {
+    depth?: number;
+    maxMs?: number;
+    maxNodes?: number;
+    style?: DeniaPlaystyle;
+    history?: string[];
+    preferredOpeningId?: string | null;
+    useOpeningBook?: boolean;
+  }
 ): DeniaMoveResult | null {
-  const targetDepth = Math.max(1, Math.min(4, options?.depth ?? DENIA_DEFAULT_DEPTH));
-  const maxMs = options?.maxMs ?? 1100;
-  const maxNodes = options?.maxNodes ?? 45000;
+  const targetDepth = Math.max(1, Math.min(5, options?.depth ?? DENIA_DEFAULT_DEPTH));
+  const maxMs = options?.maxMs ?? 1350;
+  const maxNodes = options?.maxNodes ?? 75000;
+  const style = options?.style ?? 'ABYSS';
 
   const game = new Chess(fen);
   const rootMoves = game
@@ -320,7 +627,57 @@ export function getBestDeniaMove(
 
   if (rootMoves.length === 0) return null;
   if (rootMoves.length === 1) {
-    return { move: rootMoves[0], scoreCp: evaluateBoardRawWhite(game), depthReached: 1, nodes: 1 };
+    return {
+      move: rootMoves[0],
+      scoreCp: evaluateBoardRawWhite(game, style),
+      depthReached: 1,
+      nodes: 1,
+      playstyle: style,
+    };
+  }
+
+  // Immediate mate-in-1 detection
+  const immediateMate = rootMoves.find((m) => m.san.includes('#'));
+  if (immediateMate) {
+    const sign = game.turn() === 'w' ? 1 : -1;
+    return {
+      move: immediateMate,
+      scoreCp: sign * (MATE_SCORE - 1),
+      depthReached: 1,
+      nodes: 1,
+      playstyle: style,
+      fromBook: false,
+      refutedTrap: null,
+    };
+  }
+
+  // Opening Book Anti-Memorization + Viral Trap Refutation
+  let refutedTrap: OpeningEntry | null = null;
+  if (options?.useOpeningBook && options.history) {
+    refutedTrap = detectViralTrapToRefute(options.history);
+    if (!refutedTrap && options.history.length <= 10) {
+      const legalSans = rootMoves.map((m) => m.san);
+      const bookPick = pickBookMoveForBot(
+        options.history,
+        legalSans,
+        'denia',
+        options.preferredOpeningId ?? pickRandomDeniaOpening(game.turn()).id
+      );
+      if (bookPick) {
+        const matched = rootMoves.find((m) => m.san === bookPick.move);
+        if (matched) {
+          return {
+            move: matched,
+            scoreCp: evaluateBoardRawWhite(game, style),
+            depthReached: 1,
+            nodes: 1,
+            playstyle: style,
+            fromBook: true,
+            refutedTrap: null,
+          };
+        }
+      }
+    }
   }
 
   const colorSign = game.turn() === 'w' ? 1 : -1;
@@ -329,16 +686,17 @@ export function getBestDeniaMove(
     maxNodes,
     deadlineMs: Date.now() + maxMs,
     aborted: false,
+    style,
+    tt: new Map(),
+    killers: new Map(),
   };
 
   let bestMove = rootMoves[0];
   let bestScore = -Infinity;
   let depthReached = 0;
 
-  // Iterative deepening ensures a strong legal move is always ready within budget
   for (let d = 1; d <= targetDepth; d++) {
-    let iterBestMove = bestMove;
-    let iterBestScore = -Infinity;
+    const iterResults: Array<{ mv: Move; score: number }> = [];
     let alpha = -Infinity;
     const beta = Infinity;
 
@@ -347,19 +705,29 @@ export function getBestDeniaMove(
       const score = -negamax(game, d - 1, 1, -beta, -alpha, -colorSign, ctx);
       game.undo();
       if (ctx.aborted) break;
-      if (score > iterBestScore) {
-        iterBestScore = score;
-        iterBestMove = mv;
-      }
+      iterResults.push({ mv, score });
       if (score > alpha) alpha = score;
     }
 
-    if (ctx.aborted) break;
-    bestMove = iterBestMove;
-    bestScore = iterBestScore;
+    if (ctx.aborted || iterResults.length === 0) break;
+    iterResults.sort((a, b) => b.score - a.score);
+
+    // Zero randomness except near-equal non-mate top moves (<= 5 cp = 0.05 pawn)
+    const topScore = iterResults[0].score;
+    const isMateScore = Math.abs(topScore) >= MATE_SCORE - 100;
+    const tied = isMateScore
+      ? [iterResults[0]]
+      : iterResults.filter((r) => topScore - r.score <= 5 && Math.abs(r.score) < MATE_SCORE - 100);
+    const chosen =
+      !refutedTrap && tied.length > 1
+        ? tied[Math.floor(Math.random() * tied.length)]
+        : iterResults[0];
+
+    bestMove = chosen.mv;
+    bestScore = chosen.score;
     depthReached = d;
 
-    // Move best move to front for next iteration pruning efficiency
+    // Reorder root moves for next depth iteration pruning efficiency
     const idx = rootMoves.findIndex((m) => m.san === bestMove.san);
     if (idx > 0) {
       const [promoted] = rootMoves.splice(idx, 1);
@@ -374,5 +742,8 @@ export function getBestDeniaMove(
     scoreCp: colorSign * bestScore,
     depthReached: Math.max(1, depthReached),
     nodes: ctx.nodes,
+    playstyle: style,
+    fromBook: false,
+    refutedTrap,
   };
 }

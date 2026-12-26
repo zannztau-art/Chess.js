@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { Color, Move, PieceSymbol, Square } from 'chess.js';
 import { PIECE_NAMES, sqToVisualCoords, type GameMode } from '../lib/chessLogic';
 import { ChessPieceSvg } from './ChessPieceSvg';
+import type { MoveClassification } from '../lib/moveClassifier';
 
 export interface ActiveAnimation {
   move: Move;
@@ -29,6 +30,7 @@ interface ChessBoardProps {
   evalLabel: string;
   evalPercent: number;
   activeAnimation: ActiveAnimation | null;
+  lastMoveBadge?: MoveClassification | null;
   onSquareClick: (sq: Square) => void;
   onPieceDrop: (from: Square, to: Square) => void;
 }
@@ -91,6 +93,7 @@ export function ChessBoard({
   evalLabel,
   evalPercent,
   activeAnimation,
+  lastMoveBadge = null,
   onSquareClick,
   onPieceDrop,
 }: ChessBoardProps) {
@@ -276,6 +279,18 @@ export function ChessBoard({
                       } ${canDrag ? 'cursor-grab active:cursor-grabbing' : 'pointer-events-none'}`}
                     >
                       <ChessPieceSvg type={piece.type} color={piece.color} />
+                    </span>
+                  )}
+                  {lastMoveBadge && lastMove?.to === sqName && (
+                    <span
+                      title={`${lastMoveBadge.label} (${lastMoveBadge.symbol})`}
+                      style={{
+                        backgroundColor: lastMoveBadge.bgColor,
+                        color: lastMoveBadge.color,
+                      }}
+                      className="pointer-events-none absolute top-0.5 right-0.5 z-[6] flex h-5 w-5 items-center justify-center rounded-full border border-white/80 text-[10px] font-black leading-none shadow-sm sm:h-[22px] sm:w-[22px] sm:text-[11px]"
+                    >
+                      {lastMoveBadge.symbol}
                     </span>
                   )}
                 </button>
