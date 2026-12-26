@@ -92,7 +92,11 @@ service cloud.firestore {
     }
 
     function isValidPhotoUrl(url) {
-      return url is string && url.size() <= 500 && (url == '' || url.matches('^https://.*'));
+      return url is string && (
+        url == '' ||
+        (url.size() <= 500 && url.matches('^https://.*')) ||
+        (url.size() <= 120000 && url.matches('^data:image/(webp|jpeg|png);base64,[A-Za-z0-9+/=]+$'))
+      );
     }
 
     function isValidAvatarId(avatarId) {

@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Award, Check, LogOut, Mail, RefreshCw, ShieldAlert, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Award, Check, LogOut, Mail, RefreshCw, ShieldAlert, Trash2, Upload, X } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useLanguage } from '../contexts/LanguageContext';
 import { formatEloDelta, formatWinRate, getProjectedEloGainLoss } from '../lib/elo';
@@ -7,9 +7,11 @@ import { FIREBASE_PROJECT_ID } from '../lib/firebase';
 import {
   ACCENT_THEMES,
   AVATAR_PRESETS,
+  compressProfilePhotoFile,
   fetchMatchHistory,
   getAvatarGlyph,
   MAX_BIO_LEN,
+  PhotoCompressionError,
   PLAYSTYLE_TAGS,
   type AccentThemeId,
   type AvatarPresetId,
@@ -82,8 +84,14 @@ export function AccountModal({ open, onClose }: AccountModalProps) {
   const [editName, setEditName] = useState('');
   const [editBio, setEditBio] = useState('');
   const [editAvatar, setEditAvatar] = useState<AvatarPresetId>('none');
+  const [editPhotoURL, setEditPhotoURL] = useState('');
   const [editPlaystyle, setEditPlaystyle] = useState<PlaystyleTag>('balanced');
   const [editAccent, setEditAccent] = useState<AccentThemeId>('club-green');
+  const [photoBusy, setPhotoBusy] = useState(false);
+  const [photoError, setPhotoError] = useState('');
+  const [photoStatus, setPhotoStatus] = useState('');
+  const [avatarImgError, setAvatarImgError] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
 
@@ -95,10 +103,14 @@ export function AccountModal({ open, onClose }: AccountModalProps) {
     if (open) {
       clearAuthError();
       setNotice('');
+      setPhotoError('');
+      setPhotoStatus('');
+      setAvatarImgError(false);
       if (profile) {
         setEditName(profile.displayName);
         setEditBio(profile.bio);
         setEditAvatar(profile.avatarId);
+        setEditPhotoURL(profile.photoURL || '');
         setEditPlaystyle(profile.playstyleTag);
         setEditAccent(profile.accentTheme);
       }
@@ -167,6 +179,40 @@ export function AccountModal({ open, onClose }: AccountModalProps) {
     }
   };
 
+  const handlePhotoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setPhotoBusy(true);
+    setPhotoError('');
+    setPhotoStatus('');
+    try {
+      const compressed = await compressProfilePhotoFile(file);
+      setEditPhotoURL(compressed);
+      setEditAvatar('none');
+      setAvatarImgError(false);
+      setPhotoStatus(t('accPhotoReadyNotice'));
+    } catch (err) {
+      if (err instanceof PhotoCompressionError) {
+        if (err.code === 'type') setPhotoError(t('accPhotoErrType'));
+        else if (err.code === 'size') setPhotoError(t('accPhotoErrSize'));
+        else if (err.code === 'too_large') setPhotoError(t('accPhotoErrTooLarge'));
+        else setPhotoError(t('accPhotoErrRead'));
+      } else {
+        setPhotoError(t('accPhotoErrRead'));
+      }
+    } finally {
+      setPhotoBusy(false);
+    }
+  };
+
+  const handleRemovePhoto = () => {
+    setEditPhotoURL('');
+    setAvatarImgError(false);
+    setPhotoError('');
+    setPhotoStatus(t('accPhotoRemovedNotice'));
+  };
+
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     setBusy(true);
@@ -174,12 +220,17 @@ export function AccountModal({ open, onClose }: AccountModalProps) {
     try {
       const ok = await saveProfileInfo({
         displayName: editName,
+        photoURL: editPhotoURL,
         bio: editBio,
         avatarId: editAvatar,
         playstyleTag: editPlaystyle,
         accentTheme: editAccent,
       });
-      if (ok) setNotice(t('accSavedNotice'));
+      if (ok) {
+        setPhotoError('');
+        setPhotoStatus('');
+        setNotice(t('accSavedNotice'));
+      }
     } finally {
       setBusy(false);
     }
@@ -208,7 +259,9 @@ export function AccountModal({ open, onClose }: AccountModalProps) {
   };
 
   const renderAvatar = (sizeClass = 'h-12 w-12 text-lg') => {
-    const glyph = profile ? getAvatarGlyph(profile.avatarId) : '';
+    const activeAvatarId = profile ? editAvatar : 'none';
+    const activePhotoUrl = editPhotoURL;
+    const glyph = getAvatarGlyph(activeAvatarId);
     if (glyph) {
       return (
         <div
@@ -219,12 +272,13 @@ export function AccountModal({ open, onClose }: AccountModalProps) {
         </div>
       );
     }
-    if (profile?.photoURL) {
+    if (activePhotoUrl && !avatarImgError) {
       return (
         <img
-          src={profile.photoURL}
-          alt={profile.displayName}
+          src={activePhotoUrl}
+          alt={t('accPhotoPreviewAlt')}
           referrerPolicy="no-referrer"
+          onError={() => setAvatarImgError(true)}
           className={`${sizeClass} shrink-0 rounded-full border border-[var(--border)] object-cover`}
         />
       );
@@ -233,7 +287,7 @@ export function AccountModal({ open, onClose }: AccountModalProps) {
       <div
         className={`flex ${sizeClass} shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-base font-bold text-[var(--accent-fg)]`}
       >
-        {(profile?.displayName || 'P').slice(0, 1).toUpperCase()}
+        {(editName || profile?.displayName || 'P').slice(0, 1).toUpperCase()}
       </div>
     );
   };
@@ -491,10 +545,63 @@ export function AccountModal({ open, onClose }: AccountModalProps) {
                   />
                 </label>
 
-                <div className="space-y-1.5">
+                <div className="space-y-2.5">
                   <span className="block text-xs font-semibold text-[var(--ink-muted)]">
                     {t('accFieldAvatar')}
                   </span>
+
+                  <div className="flex flex-wrap items-center gap-3 rounded-lg border border-[var(--border)] bg-[var(--bg-page)] p-3">
+                    {renderAvatar('h-14 w-14 text-xl')}
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        accept="image/png, image/jpeg, image/webp"
+                        onChange={(e) => void handlePhotoFileChange(e)}
+                        className="hidden"
+                        tabIndex={-1}
+                        aria-hidden="true"
+                      />
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={photoBusy || busy}
+                          onClick={() => fileInputRef.current?.click()}
+                          title={t('accPhotoUploadBtn')}
+                          className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-xs font-semibold text-[var(--ink-main)] transition-colors hover:bg-[var(--bg-inset)] disabled:opacity-50"
+                        >
+                          <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                          {photoBusy ? t('accPhotoProcessing') : t('accPhotoUploadBtn')}
+                        </button>
+                        {editPhotoURL && (
+                          <button
+                            type="button"
+                            disabled={photoBusy || busy}
+                            onClick={handleRemovePhoto}
+                            title={t('accPhotoRemoveBtn')}
+                            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-[var(--err)]/50 bg-[var(--bg-surface)] px-3 text-xs font-semibold text-[var(--err)] transition-colors hover:bg-[var(--err-soft)] disabled:opacity-50"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            {t('accPhotoRemoveBtn')}
+                          </button>
+                        )}
+                      </div>
+                      <p className="text-[11px] leading-snug text-[var(--ink-muted)]">
+                        {t('accPhotoHint')}
+                      </p>
+                      {photoError && (
+                        <p role="alert" className="text-[11px] font-medium text-[var(--err)]">
+                          {photoError}
+                        </p>
+                      )}
+                      {photoStatus && !photoError && (
+                        <p role="status" className="text-[11px] font-medium text-[var(--ok)]">
+                          {photoStatus}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
                   <div className="grid grid-cols-4 gap-1.5 sm:grid-cols-8">
                     {AVATAR_PRESETS.map((av) => {
                       const active = editAvatar === av.id;
@@ -552,7 +659,7 @@ export function AccountModal({ open, onClose }: AccountModalProps) {
 
                 <button
                   type="submit"
-                  disabled={busy || !user.emailVerified}
+                  disabled={busy || photoBusy || !user.emailVerified}
                   className="inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-lg bg-[var(--accent)] px-4 text-sm font-semibold text-[var(--accent-fg)] hover:bg-[var(--accent-hover)] disabled:opacity-50"
                 >
                   <Check className="h-4 w-4" aria-hidden="true" />

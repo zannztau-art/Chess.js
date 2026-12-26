@@ -17,6 +17,7 @@ import {
   sanitizeAvatarId,
   sanitizeBio,
   sanitizeDisplayName,
+  sanitizePhotoUrl,
   sanitizePlaystyleTag,
   updatePlayerProfileInfo,
   type AccentThemeId,
@@ -38,6 +39,7 @@ export { PRIMARY_ADMIN_UID };
 
 export interface SaveProfilePayload {
   displayName: string;
+  photoURL?: string;
   bio?: string;
   avatarId?: AvatarPresetId;
   playstyleTag?: PlaystyleTag;
@@ -310,6 +312,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setAuthError('Verifikasi email Anda terlebih dahulu sebelum menyimpan perubahan profil.');
         return false;
       }
+      const nextPhotoURL =
+        input.photoURL !== undefined
+          ? sanitizePhotoUrl(input.photoURL)
+          : sanitizePhotoUrl(profile?.photoURL);
       const nextBio = input.bio !== undefined ? sanitizeBio(input.bio) : (profile?.bio ?? '');
       const nextAvatar =
         input.avatarId !== undefined ? sanitizeAvatarId(input.avatarId) : (profile?.avatarId ?? 'none');
@@ -325,7 +331,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       try {
         await updateProfileInfoAndSync(auth.currentUser, {
           displayName: safeName,
-          photoURL: profile?.photoURL || '',
+          photoURL: nextPhotoURL,
           bio: nextBio,
           avatarId: nextAvatar,
           playstyleTag: nextPlaystyle,
@@ -336,6 +342,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             ? {
                 ...prev,
                 displayName: safeName,
+                photoURL: nextPhotoURL,
                 bio: nextBio,
                 avatarId: nextAvatar,
                 playstyleTag: nextPlaystyle,

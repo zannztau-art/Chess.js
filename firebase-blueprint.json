@@ -20,8 +20,8 @@
         },
         "photoURL": {
           "type": "string",
-          "maxLength": 500,
-          "description": "Optional HTTPS avatar URL or empty string."
+          "maxLength": 120000,
+          "description": "Optional HTTPS avatar URL (max 500 chars), compressed base64 image data URL (webp/jpeg/png, max 120000 chars), or empty string."
         },
         "elo": {
           "type": "number",

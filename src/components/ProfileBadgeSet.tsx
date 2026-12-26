@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { Award, Crown, Flame, Shield, Star, Swords, Trophy, Zap } from 'lucide-react';
 import {
   formatEloDelta,
@@ -213,6 +214,12 @@ export function PlayerProfileAvatar({
   avatarId?: PlayerProfile['avatarId'];
   sizeClass?: string;
 }) {
+  const [imgError, setImgError] = useState(false);
+
+  useEffect(() => {
+    setImgError(false);
+  }, [photoURL]);
+
   const glyph = avatarId ? getAvatarGlyph(avatarId) : '';
   if (glyph) {
     return (
@@ -224,12 +231,13 @@ export function PlayerProfileAvatar({
       </span>
     );
   }
-  if (photoURL) {
+  if (photoURL && !imgError) {
     return (
       <img
         src={photoURL}
         alt={displayName}
         referrerPolicy="no-referrer"
+        onError={() => setImgError(true)}
         className={`${sizeClass} shrink-0 rounded-full border border-[var(--border-strong)] object-cover`}
       />
     );

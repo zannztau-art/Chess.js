@@ -108,6 +108,10 @@ function AppContent() {
   const { lang, setLang, t } = useLanguage();
   const canUseAutoPlay = isAdmin || user?.uid === PRIMARY_ADMIN_UID;
   const [accountOpen, setAccountOpen] = useState(false);
+  const [headerImgError, setHeaderImgError] = useState(false);
+  useEffect(() => {
+    setHeaderImgError(false);
+  }, [profile?.photoURL]);
   const gameRef = useRef<Chess>(new Chess());
   const nextIdRef = useRef(1);
   const aiTimerRef = useRef<number | null>(null);
@@ -1366,11 +1370,12 @@ function AppContent() {
                     <span className="flex h-5 w-5 items-center justify-center rounded-full bg-[var(--accent)] text-[11px] font-bold text-[var(--accent-fg)]">
                       {getAvatarGlyph(profile.avatarId)}
                     </span>
-                  ) : profile.photoURL ? (
+                  ) : profile.photoURL && !headerImgError ? (
                     <img
                       src={profile.photoURL}
                       alt={profile.displayName}
                       referrerPolicy="no-referrer"
+                      onError={() => setHeaderImgError(true)}
                       className="h-5 w-5 rounded-full object-cover"
                     />
                   ) : (

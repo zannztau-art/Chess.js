@@ -109,7 +109,13 @@ export interface MatchRecord {
 const ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
 const ROOM_ID_PATTERN = /^[A-Z0-9]+$/;
 const MAX_DISPLAY_NAME_LEN = 40;
-const MAX_PHOTO_URL_LEN = 500;
+export const MAX_HTTPS_PHOTO_URL_LEN = 500;
+export const MAX_PHOTO_URL_LEN = 120000;
+export const MAX_PHOTO_FILE_BYTES = 5 * 1024 * 1024;
+export const PROFILE_PHOTO_SIZE = 256;
+export const ALLOWED_PHOTO_TYPES = ['image/png', 'image/jpeg', 'image/webp'] as const;
+const PHOTO_DATA_URL_PATTERN = /^data:image\/(webp|jpeg|png);base64,[A-Za-z0-9+/=]+$/;
+const GUEST_PHOTO_STORAGE_KEY = 'klubcatur_custom_photo_';
 const MAX_OPPONENT_UID_LEN = 128;
 const MAX_RESULT_TEXT_LEN = 120;
 const MAX_PGN_LEN = 8000;
@@ -122,9 +128,122 @@ export function sanitizeDisplayName(raw: string | null | undefined, fallback = '
 }
 
 export function sanitizePhotoUrl(raw: string | null | undefined): string {
-  const trimmed = (raw || '').trim().slice(0, MAX_PHOTO_URL_LEN);
-  if (trimmed.startsWith('https://')) return trimmed;
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('https://')) {
+    return trimmed.length <= MAX_HTTPS_PHOTO_URL_LEN ? trimmed : '';
+  }
+  if (trimmed.length <= MAX_PHOTO_URL_LEN && PHOTO_DATA_URL_PATTERN.test(trimmed)) {
+    return trimmed;
+  }
   return '';
+}
+
+export type PhotoCompressionErrorCode = 'type' | 'size' | 'read' | 'too_large';
+
+export class PhotoCompressionError extends Error {
+  code: PhotoCompressionErrorCode;
+  constructor(code: PhotoCompressionErrorCode, message?: string) {
+    super(message || code);
+    this.code = code;
+    this.name = 'PhotoCompressionError';
+  }
+}
+
+export async function compressProfilePhotoFile(file: File): Promise<string> {
+  if (!ALLOWED_PHOTO_TYPES.includes(file.type as (typeof ALLOWED_PHOTO_TYPES)[number])) {
+    throw new PhotoCompressionError('type', 'Unsupported image format');
+  }
+  if (file.size <= 0 || file.size > MAX_PHOTO_FILE_BYTES) {
+    throw new PhotoCompressionError('size', 'Image exceeds 5 MB limit');
+  }
+
+  const rawDataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') resolve(reader.result);
+      else reject(new PhotoCompressionError('read', 'Failed to read file'));
+    };
+    reader.onerror = () => reject(new PhotoCompressionError('read', 'Failed to read file'));
+    reader.readAsDataURL(file);
+  });
+
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new PhotoCompressionError('read', 'Failed to decode image'));
+    el.src = rawDataUrl;
+  });
+
+  const width = img.naturalWidth || img.width;
+  const height = img.naturalHeight || img.height;
+  if (!width || !height) {
+    throw new PhotoCompressionError('read', 'Invalid image dimensions');
+  }
+
+  const cropSize = Math.min(width, height);
+  const sx = Math.floor((width - cropSize) / 2);
+  const sy = Math.floor((height - cropSize) / 2);
+
+  const canvas = document.createElement('canvas');
+  canvas.width = PROFILE_PHOTO_SIZE;
+  canvas.height = PROFILE_PHOTO_SIZE;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new PhotoCompressionError('read', 'Canvas unavailable');
+  }
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(img, sx, sy, cropSize, cropSize, 0, 0, PROFILE_PHOTO_SIZE, PROFILE_PHOTO_SIZE);
+
+  // Prefer WebP (~0.8), fall back to JPEG (~0.8 -> ~0.72 -> ~0.62) so result always fits Firestore cap
+  const attempts: Array<{ mime: 'image/webp' | 'image/jpeg'; quality: number }> = [
+    { mime: 'image/webp', quality: 0.8 },
+    { mime: 'image/jpeg', quality: 0.8 },
+    { mime: 'image/webp', quality: 0.68 },
+    { mime: 'image/jpeg', quality: 0.65 },
+  ];
+
+  for (const attempt of attempts) {
+    const candidate = canvas.toDataURL(attempt.mime, attempt.quality);
+    if (candidate.startsWith(`data:${attempt.mime};base64,`) && sanitizePhotoUrl(candidate)) {
+      return candidate;
+    }
+  }
+
+  throw new PhotoCompressionError('too_large', 'Compressed image exceeds storage limit');
+}
+
+export function loadGuestCustomPhoto(uid: string): string {
+  if (!uid) return '';
+  try {
+    return sanitizePhotoUrl(window.localStorage.getItem(`${GUEST_PHOTO_STORAGE_KEY}${uid}`));
+  } catch {
+    return '';
+  }
+}
+
+export function saveGuestCustomPhoto(uid: string, photoURL: string): void {
+  if (!uid) return;
+  try {
+    const safe = sanitizePhotoUrl(photoURL);
+    if (safe) {
+      window.localStorage.setItem(`${GUEST_PHOTO_STORAGE_KEY}${uid}`, safe);
+    } else {
+      window.localStorage.removeItem(`${GUEST_PHOTO_STORAGE_KEY}${uid}`);
+    }
+  } catch {
+    // Ignore storage quota or access errors
+  }
+}
+
+export function clearGuestCustomPhoto(uid: string): void {
+  if (!uid) return;
+  try {
+    window.localStorage.removeItem(`${GUEST_PHOTO_STORAGE_KEY}${uid}`);
+  } catch {
+    // Ignore storage errors
+  }
 }
 
 function sanitizeMatchId(raw: string): string {
