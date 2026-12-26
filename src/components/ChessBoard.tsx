@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Color, Move, PieceSymbol, Square } from 'chess.js';
 import { PIECE_NAMES, sqToVisualCoords, type GameMode } from '../lib/chessLogic';
 import { ChessPieceSvg } from './ChessPieceSvg';
@@ -7,6 +7,7 @@ import type { MoveClassification } from '../lib/moveClassifier';
 export interface ActiveAnimation {
   move: Move;
   token: number;
+  skipSlide?: boolean;
 }
 
 interface BoardCell {
@@ -43,12 +44,14 @@ function GlidePiece({
   type,
   color,
   flipped,
+  durationMs = 210,
 }: {
   fromSq: Square;
   toSq: Square;
   type: PieceSymbol;
   color: Color;
   flipped: boolean;
+  durationMs?: number;
 }) {
   const start = sqToVisualCoords(fromSq, flipped);
   const end = sqToVisualCoords(toSq, flipped);
@@ -61,18 +64,52 @@ function GlidePiece({
 
   const dx = (end.col - start.col) * 100;
   const dy = (end.row - start.row) * 100;
+  const isKnight = type === 'n';
 
   return (
     <div
-      className="pointer-events-none absolute flex h-[12.5%] w-[12.5%] items-center justify-center transition-transform duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
+      className="pointer-events-none absolute flex h-[12.5%] w-[12.5%] items-center justify-center will-change-transform"
       style={{
         left: `${start.col * 12.5}%`,
         top: `${start.row * 12.5}%`,
-        transform: moved ? `translate(${dx}%, ${dy}%)` : 'translate(0%, 0%)',
+        transform: moved ? `translate3d(${dx}%, ${dy}%, 0)` : 'translate3d(0%, 0%, 0)',
+        transitionProperty: 'transform',
+        transitionDuration: `${durationMs}ms`,
+        transitionTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)',
       }}
     >
-      <div className="h-[84%] w-[84%]">
+      <div className={`h-[84%] w-[84%] ${isKnight ? 'anim-knight-arc' : ''}`}>
         <ChessPieceSvg type={type} color={color} />
+      </div>
+    </div>
+  );
+}
+
+function PromotionBurst({
+  toSq,
+  color,
+  promotedType,
+  flipped,
+}: {
+  toSq: Square;
+  color: Color;
+  promotedType: PieceSymbol;
+  flipped: boolean;
+}) {
+  const pos = sqToVisualCoords(toSq, flipped);
+  return (
+    <div
+      className="pointer-events-none absolute flex h-[12.5%] w-[12.5%] items-center justify-center"
+      style={{ left: `${pos.col * 12.5}%`, top: `${pos.row * 12.5}%` }}
+    >
+      <span className="anim-promo-glow absolute inset-[-18%] rounded-full" />
+      <span className="anim-promo-ring-gold absolute h-[74%] w-[74%] rounded-full border-[3px] border-amber-400 shadow-[0_0_12px_rgba(251,191,36,0.7)]" />
+      <span className="anim-promo-ring-cyan absolute h-[62%] w-[62%] rounded-full border-[2.5px] border-cyan-300 shadow-[0_0_10px_rgba(34,211,238,0.65)]" />
+      <div className="anim-promo-morph-out absolute flex h-[84%] w-[84%] items-center justify-center">
+        <ChessPieceSvg type="p" color={color} />
+      </div>
+      <div className="anim-promo-morph-in absolute flex h-[84%] w-[84%] items-center justify-center">
+        <ChessPieceSvg type={promotedType} color={color} />
       </div>
     </div>
   );
@@ -114,12 +151,42 @@ export function ChessBoard({
       ? 'Hitam (Mesin)'
       : 'Hitam';
 
+  const lastDropRef = useRef<{ from: Square; to: Square; at: number } | null>(null);
+  const [promoBurstReady, setPromoBurstReady] = useState(false);
+
+  const isDragSkipped = Boolean(
+    activeAnimation?.skipSlide ||
+      (activeAnimation &&
+        lastDropRef.current &&
+        lastDropRef.current.from === activeAnimation.move.from &&
+        lastDropRef.current.to === activeAnimation.move.to &&
+        Date.now() - lastDropRef.current.at < 700)
+  );
+
+  const isPromotionAnim = Boolean(activeAnimation?.move.promotion);
+
+  useEffect(() => {
+    if (!activeAnimation || !activeAnimation.move.promotion) {
+      setPromoBurstReady(false);
+      return;
+    }
+    if (isDragSkipped) {
+      setPromoBurstReady(true);
+      return;
+    }
+    setPromoBurstReady(false);
+    const timer = window.setTimeout(() => setPromoBurstReady(true), 150);
+    return () => window.clearTimeout(timer);
+  }, [activeAnimation, isDragSkipped]);
+
   const hiddenSquares = new Set<string>();
   let rookFrom: Square | null = null;
   let rookTo: Square | null = null;
   if (activeAnimation) {
     const mv = activeAnimation.move;
-    hiddenSquares.add(mv.to);
+    if (!isDragSkipped || isPromotionAnim) {
+      hiddenSquares.add(mv.to);
+    }
     if (mv.flags.includes('k')) {
       const rank = mv.color === 'w' ? '1' : '8';
       rookFrom = `h${rank}` as Square;
@@ -211,6 +278,7 @@ export function ChessBoard({
                     e.preventDefault();
                     const fromSq = e.dataTransfer.getData('text/plain') as Square;
                     if (fromSq && fromSq !== sqName) {
+                      lastDropRef.current = { from: fromSq, to: sqName, at: Date.now() };
                       onPieceDrop(fromSq, sqName);
                     }
                   }}
@@ -323,16 +391,29 @@ export function ChessBoard({
                 );
               })()}
 
-              <GlidePiece
-                key={`mv-${activeAnimation.token}`}
-                fromSq={activeAnimation.move.from}
-                toSq={activeAnimation.move.to}
-                type={activeAnimation.move.promotion ?? activeAnimation.move.piece}
-                color={activeAnimation.move.color}
-                flipped={flipped}
-              />
+              {!isDragSkipped && (!isPromotionAnim || !promoBurstReady) && (
+                <GlidePiece
+                  key={`mv-${activeAnimation.token}`}
+                  fromSq={activeAnimation.move.from}
+                  toSq={activeAnimation.move.to}
+                  type={activeAnimation.move.piece}
+                  color={activeAnimation.move.color}
+                  flipped={flipped}
+                  durationMs={isPromotionAnim ? 160 : 210}
+                />
+              )}
 
-              {rookFrom && rookTo && (
+              {isPromotionAnim && promoBurstReady && activeAnimation.move.promotion && (
+                <PromotionBurst
+                  key={`pr-${activeAnimation.token}`}
+                  toSq={activeAnimation.move.to}
+                  color={activeAnimation.move.color}
+                  promotedType={activeAnimation.move.promotion}
+                  flipped={flipped}
+                />
+              )}
+
+              {rookFrom && rookTo && !isDragSkipped && (
                 <GlidePiece
                   key={`rk-${activeAnimation.token}`}
                   fromSq={rookFrom}
@@ -340,6 +421,7 @@ export function ChessBoard({
                   type="r"
                   color={activeAnimation.move.color}
                   flipped={flipped}
+                  durationMs={210}
                 />
               )}
             </div>

@@ -40,8 +40,8 @@ import {
   evaluateDeniaPosition,
   getBestDeniaMove,
   getDeniaDialog,
+  isEndgamePosition,
   pickRandomPlaystyle,
-  PLAYSTYLE_META,
   shouldSwitchPlaystyle,
   type DeniaDialogEvent,
   type DeniaPlaystyle,
@@ -109,11 +109,15 @@ function AppContent() {
   const gameRef = useRef<Chess>(new Chess());
   const nextIdRef = useRef(1);
   const aiTimerRef = useRef<number | null>(null);
+  const animTimerRef = useRef<number | null>(null);
+  const engineReqIdRef = useRef(0);
+  const isAiThinkingRef = useRef(false);
   const chatAbortRef = useRef<AbortController | null>(null);
   const apiHistoryRef = useRef<ApiTurnMessage[]>([]);
   const classifyTokenRef = useRef(0);
   const autoPlayTimerRef = useRef<number | null>(null);
   const deniaLastSwitchPlyRef = useRef(0);
+  const deniaLastEvalRef = useRef<number | null>(null);
 
   const initialRoomCode = useMemo(() => {
     try {
@@ -265,13 +269,29 @@ function AppContent() {
     }
   }, [coachId]);
 
+  const cancelPendingEngine = useCallback(() => {
+    engineReqIdRef.current++;
+    isAiThinkingRef.current = false;
+    if (aiTimerRef.current) {
+      window.clearTimeout(aiTimerRef.current);
+      aiTimerRef.current = null;
+    }
+    if (autoPlayTimerRef.current) {
+      window.clearTimeout(autoPlayTimerRef.current);
+      autoPlayTimerRef.current = null;
+    }
+    if (animTimerRef.current) {
+      window.clearTimeout(animTimerRef.current);
+      animTimerRef.current = null;
+    }
+  }, []);
+
   useEffect(() => {
     return () => {
-      if (aiTimerRef.current) window.clearTimeout(aiTimerRef.current);
-      if (autoPlayTimerRef.current) window.clearTimeout(autoPlayTimerRef.current);
+      cancelPendingEngine();
       chatAbortRef.current?.abort();
     };
-  }, []);
+  }, [cancelPendingEngine]);
 
   // Automatically disable Admin Auto-Play if user is not Admin
   useEffect(() => {
@@ -435,15 +455,20 @@ function AppContent() {
     }, 30);
   }, []);
 
-  const runLocalAiMove = useCallback((scheduleNextAi = false) => {
+  const runLocalAiMove = useCallback((scheduleNextAi = false, allowSandbox = false) => {
     const g = gameRef.current;
     if (g.isGameOver()) {
       setAiVsAiRunning(false);
       return;
     }
+    if (isAiThinkingRef.current) return;
+    const modeNow = stateRef.current.gameMode;
+    if (!allowSandbox && modeNow !== 'ai-vs-ai' && isHumanTurnForMode(modeNow, g.turn())) {
+      return;
+    }
     const turnColor = g.turn();
     const depthToUse =
-      stateRef.current.gameMode === 'ai-vs-ai'
+      modeNow === 'ai-vs-ai'
         ? turnColor === 'w'
           ? stateRef.current.aiWhiteDepth
           : stateRef.current.aiBlackDepth
@@ -451,33 +476,57 @@ function AppContent() {
 
     const isDeniaTurn =
       stateRef.current.bossDenia &&
-      (stateRef.current.gameMode === 'ai-black' || stateRef.current.gameMode === 'ai-white');
+      (modeNow === 'ai-black' || modeNow === 'ai-white');
 
+    const reqId = ++engineReqIdRef.current;
+    isAiThinkingRef.current = true;
     setIsAiThinking(true);
     if (isDeniaTurn) setDeniaDialogEvent('thinking');
-    window.setTimeout(() => {
+    if (aiTimerRef.current) window.clearTimeout(aiTimerRef.current);
+    aiTimerRef.current = window.setTimeout(() => {
+      aiTimerRef.current = null;
+      if (reqId !== engineReqIdRef.current) return;
+      if (g.isGameOver()) {
+        isAiThinkingRef.current = false;
+        setIsAiThinking(false);
+        setAiVsAiRunning(false);
+        return;
+      }
       if (stateRef.current.gameMode === 'ai-vs-ai' && scheduleNextAi && !stateRef.current.aiVsAiRunning) {
+        isAiThinkingRef.current = false;
         setIsAiThinking(false);
         return;
       }
+      if (!allowSandbox && stateRef.current.gameMode !== 'ai-vs-ai' && isHumanTurnForMode(stateRef.current.gameMode, g.turn())) {
+        isAiThinkingRef.current = false;
+        setIsAiThinking(false);
+        return;
+      }
+
       const fenBefore = g.fen();
       const historyBefore = g.history();
       const deniaColor: 'w' | 'b' = g.turn();
       let activeStyle = stateRef.current.deniaPlaystyle;
-      let switchedStyle = false;
       if (isDeniaTurn) {
-        const evalNowWhite = evaluateDeniaPosition(fenBefore);
+        const evalNowWhite = evaluateDeniaPosition(fenBefore, activeStyle);
         const nextStyle = shouldSwitchPlaystyle(
           historyBefore.length,
           deniaLastSwitchPlyRef.current,
           evalNowWhite,
-          deniaColor
+          deniaColor,
+          {
+            currentStyle: activeStyle,
+            isEndgame: isEndgamePosition(fenBefore),
+            inCheck: g.inCheck(),
+            lastEvalWhiteCp: deniaLastEvalRef.current,
+          }
         );
+        deniaLastEvalRef.current = evalNowWhite;
         if (nextStyle && nextStyle !== activeStyle) {
+          // Switch playstyle 100% silently in the background
           activeStyle = nextStyle;
           deniaLastSwitchPlyRef.current = historyBefore.length;
           setDeniaPlaystyle(nextStyle);
-          switchedStyle = true;
         }
       }
 
@@ -497,6 +546,9 @@ function AppContent() {
           ? { move: deniaRes.move, score: deniaRes.scoreCp }
           : null
         : getBestAiMove(fenBefore, depthToUse);
+
+      if (reqId !== engineReqIdRef.current) return;
+      isAiThinkingRef.current = false;
       setIsAiThinking(false);
       if (!result) {
         setAiVsAiRunning(false);
@@ -509,10 +561,9 @@ function AppContent() {
       const side = mv.color === 'w' ? 'Putih' : 'Hitam';
       const capNote = mv.captured ? ` dan memakan ${PIECE_NAMES[mv.captured]}` : '';
       if (isDeniaTurn) {
-        const depthReached = deniaRes?.depthReached ?? DENIA_DEFAULT_DEPTH;
         const bookNote = deniaRes?.fromBook ? ' [Book]' : '';
         logConsole(
-          `BOSS Denia [${activeStyle}] (${side}, Depth ${depthReached}${bookNote}) memilih: ${mv.san}${capNote}.`,
+          `BOSS Denia (${side}${bookNote}) memilih: ${mv.san}${capNote}.`,
           'ai'
         );
         if (g.isCheckmate()) {
@@ -521,11 +572,9 @@ function AppContent() {
           setDeniaDialogEvent('draw');
         } else if (deniaRes?.refutedTrap) {
           setDeniaDialogEvent('refute_trap');
-        } else if (switchedStyle) {
-          setDeniaDialogEvent('mode_switch');
         } else if (preMoveEvalRef.current !== null) {
           const playerColor = stateRef.current.gameMode === 'ai-black' ? 'w' : 'b';
-          const afterEval = evaluateDeniaPosition(g.fen());
+          const afterEval = evaluateDeniaPosition(g.fen(), activeStyle);
           if (detectPlayerBlunder(preMoveEvalRef.current, afterEval, playerColor)) {
             setDeniaDialogEvent('blunder');
           } else {
@@ -536,7 +585,7 @@ function AppContent() {
           setDeniaDialogEvent('start');
         }
       } else {
-        logConsole(`Mesin lokal (${side}, Depth ${depthToUse}) memilih kode: ${mv.san}${capNote}.`, 'ai');
+        logConsole(`Mesin lokal (${side}) memilih kode: ${mv.san}${capNote}.`, 'ai');
       }
 
       const token = nextIdRef.current++;
@@ -546,7 +595,11 @@ function AppContent() {
       setIsAnimating(true);
       setActiveAnim({ move: mv, token });
       bump();
-      window.setTimeout(() => {
+      const animMs = mv.promotion ? 600 : 250;
+      if (animTimerRef.current) window.clearTimeout(animTimerRef.current);
+      animTimerRef.current = window.setTimeout(() => {
+        animTimerRef.current = null;
+        if (reqId !== engineReqIdRef.current) return;
         setIsAnimating(false);
         setActiveAnim(null);
         bump();
@@ -565,7 +618,7 @@ function AppContent() {
             stateRef.current.aiVsAiDelayMs
           );
         }
-      }, 260);
+      }, animMs);
     }, isDeniaTurn ? 85 : 60);
   }, [bump, logConsole, scheduleMoveClassification]);
 
@@ -575,6 +628,7 @@ function AppContent() {
       setAiVsAiRunning(false);
       return;
     }
+    if (isAiThinkingRef.current) return;
     if (stateRef.current.gameMode === 'ai-vs-ai') {
       if (!stateRef.current.aiVsAiRunning) return;
       if (aiTimerRef.current) window.clearTimeout(aiTimerRef.current);
@@ -586,7 +640,7 @@ function AppContent() {
     }
     if (!isHumanTurnForMode(stateRef.current.gameMode, g.turn())) {
       if (aiTimerRef.current) window.clearTimeout(aiTimerRef.current);
-      aiTimerRef.current = window.setTimeout(() => runLocalAiMove(false), 200);
+      aiTimerRef.current = window.setTimeout(() => runLocalAiMove(false), 180);
     }
   }, [runLocalAiMove]);
 
@@ -597,6 +651,7 @@ function AppContent() {
       aiTimerRef.current = window.setTimeout(() => runLocalAiMove(true), 120);
     } else if (!aiVsAiRunning && aiTimerRef.current) {
       window.clearTimeout(aiTimerRef.current);
+      aiTimerRef.current = null;
     }
   }, [gameMode, aiVsAiRunning, isGameOver, isAnimating, isAiThinking, runLocalAiMove]);
 
@@ -604,11 +659,22 @@ function AppContent() {
   const handleStepBestMove = useCallback(() => {
     if (!stateRef.current.isAdmin) return;
     const g = gameRef.current;
-    if (g.isGameOver() || stateRef.current.isBusy) return;
+    if (g.isGameOver() || stateRef.current.isBusy || isAiThinkingRef.current) return;
     const fenBefore = g.fen();
     const historyBefore = g.history();
+    const reqId = ++engineReqIdRef.current;
+    isAiThinkingRef.current = true;
     setIsAiThinking(true);
-    window.setTimeout(() => {
+    if (autoPlayTimerRef.current) window.clearTimeout(autoPlayTimerRef.current);
+    autoPlayTimerRef.current = window.setTimeout(() => {
+      autoPlayTimerRef.current = null;
+      if (reqId !== engineReqIdRef.current || !stateRef.current.isAdmin || g.isGameOver()) {
+        if (reqId === engineReqIdRef.current) {
+          isAiThinkingRef.current = false;
+          setIsAiThinking(false);
+        }
+        return;
+      }
       const deniaRes = getBestDeniaMove(fenBefore, {
         depth: DENIA_DEFAULT_DEPTH,
         maxMs: 1200,
@@ -617,6 +683,8 @@ function AppContent() {
         history: historyBefore,
         useOpeningBook: true,
       });
+      if (reqId !== engineReqIdRef.current) return;
+      isAiThinkingRef.current = false;
       setIsAiThinking(false);
       if (!deniaRes) {
         setAutoPlayEnabled(false);
@@ -626,7 +694,7 @@ function AppContent() {
       const historyAfter = g.history();
       scheduleMoveClassification(fenBefore, mv.san, historyAfter);
       logConsole(
-        `[ADMIN AUTO-PLAY] ${mv.color === 'w' ? 'Putih' : 'Hitam'} → ${mv.san} (Depth ${deniaRes.depthReached}).`,
+        `[ADMIN AUTO-PLAY] ${mv.color === 'w' ? 'Putih' : 'Hitam'} → ${mv.san}.`,
         'ai'
       );
       const token = nextIdRef.current++;
@@ -636,7 +704,11 @@ function AppContent() {
       setIsAnimating(true);
       setActiveAnim({ move: mv, token });
       bump();
-      window.setTimeout(() => {
+      const animMs = mv.promotion ? 600 : 240;
+      if (animTimerRef.current) window.clearTimeout(animTimerRef.current);
+      animTimerRef.current = window.setTimeout(() => {
+        animTimerRef.current = null;
+        if (reqId !== engineReqIdRef.current) return;
         setIsAnimating(false);
         setActiveAnim(null);
         bump();
@@ -650,26 +722,35 @@ function AppContent() {
         ) {
           maybeTriggerAiTurn();
         }
-      }, 240);
+      }, animMs);
     }, 45);
   }, [bump, logConsole, maybeTriggerAiTurn, scheduleMoveClassification]);
 
-  // Admin-only Auto-Play timer loop (only runs in Simulator when it's human's turn)
+  // Admin-only Auto-Play timer loop (only runs in Simulator when it's human's turn and no engine is thinking)
   useEffect(() => {
     if (!isAdmin || !autoPlayEnabled || view !== 'simulator') return;
     if (isGameOver) {
       setAutoPlayEnabled(false);
       return;
     }
-    if (isBusy || !isHumanTurn) return;
+    if (isBusy || isAiThinkingRef.current || !isHumanTurn) return;
     if (autoPlayTimerRef.current) window.clearTimeout(autoPlayTimerRef.current);
     autoPlayTimerRef.current = window.setTimeout(() => {
-      if (stateRef.current.isAdmin && stateRef.current.autoPlayEnabled) {
+      autoPlayTimerRef.current = null;
+      if (
+        stateRef.current.isAdmin &&
+        stateRef.current.autoPlayEnabled &&
+        !stateRef.current.isBusy &&
+        !isAiThinkingRef.current
+      ) {
         handleStepBestMove();
       }
     }, autoPlayDelayMs);
     return () => {
-      if (autoPlayTimerRef.current) window.clearTimeout(autoPlayTimerRef.current);
+      if (autoPlayTimerRef.current) {
+        window.clearTimeout(autoPlayTimerRef.current);
+        autoPlayTimerRef.current = null;
+      }
     };
   }, [isAdmin, autoPlayEnabled, autoPlayDelayMs, view, isGameOver, isBusy, isHumanTurn, handleStepBestMove]);
 
@@ -843,7 +924,10 @@ function AppContent() {
       }
       bump();
 
-      window.setTimeout(() => {
+      const animMs = mv.promotion ? 600 : 250;
+      if (animTimerRef.current) window.clearTimeout(animTimerRef.current);
+      animTimerRef.current = window.setTimeout(() => {
+        animTimerRef.current = null;
         setIsAnimating(false);
         setActiveAnim(null);
         bump();
@@ -866,7 +950,7 @@ function AppContent() {
           }
         }
         maybeTriggerAiTurn();
-      }, 250);
+      }, animMs);
     },
     [bump, logConsole, maybeTriggerAiTurn, scheduleMoveClassification, sendChatToApi, t]
   );
@@ -949,8 +1033,7 @@ function AppContent() {
   };
 
   const handleReset = () => {
-    if (aiTimerRef.current) window.clearTimeout(aiTimerRef.current);
-    if (autoPlayTimerRef.current) window.clearTimeout(autoPlayTimerRef.current);
+    cancelPendingEngine();
     classifyTokenRef.current++;
     chatAbortRef.current?.abort();
     setAiVsAiRunning(false);
@@ -966,6 +1049,7 @@ function AppContent() {
     setIsAiThinking(false);
     preMoveEvalRef.current = null;
     deniaLastSwitchPlyRef.current = 0;
+    deniaLastEvalRef.current = null;
     if (stateRef.current.bossDenia) {
       const deniaSide = stateRef.current.gameMode === 'ai-white' ? 'w' : 'b';
       setDeniaOpeningId(pickRandomDeniaOpening(deniaSide).id);
@@ -982,6 +1066,7 @@ function AppContent() {
   const handleUndo = () => {
     const g = gameRef.current;
     if (isBusy || g.history().length === 0) return;
+    cancelPendingEngine();
     classifyTokenRef.current++;
     g.undo();
     if (gameMode !== 'sandbox' && !isHumanTurnForMode(gameMode, g.turn()) && g.history().length > 0) {
@@ -1000,6 +1085,10 @@ function AppContent() {
     setLastMove(prev ? { from: prev.from, to: prev.to } : null);
     setSelectedSquare(null);
     setLegalTargets([]);
+    setIsAiThinking(false);
+    setIsAnimating(false);
+    setActiveAnim(null);
+    deniaLastEvalRef.current = null;
     bump();
     logConsole('Langkah terakhir dibatalkan (Undo).', 'info');
     maybeTriggerAiTurn();
@@ -1043,7 +1132,7 @@ function AppContent() {
       return;
     }
     if (['ai', 'ai jalan', 'auto', 'bot'].includes(lower)) {
-      runLocalAiMove(false);
+      runLocalAiMove(false, true);
       return;
     }
     if (['undo', 'batal', 'mundur'].includes(lower)) {
@@ -1306,18 +1395,23 @@ function AppContent() {
             <LobbyHubView
               onOpenSimulator={(presetMode, isDenia = false) => {
                 if (presetMode) {
-                  if (aiTimerRef.current) window.clearTimeout(aiTimerRef.current);
+                  cancelPendingEngine();
+                  setIsAiThinking(false);
+                  setIsAnimating(false);
+                  setActiveAnim(null);
                   setGameMode(presetMode);
                   setBossDenia(isDenia);
                   if (isDenia) {
                     deniaLastSwitchPlyRef.current = 0;
+                    deniaLastEvalRef.current = null;
                     setDeniaOpeningId(pickRandomDeniaOpening(presetMode === 'ai-white' ? 'w' : 'b').id);
                     setDeniaPlaystyle(pickRandomPlaystyle());
                     setDeniaDialogEvent('start');
                   }
                   setAiVsAiRunning(false);
                   if (presetMode === 'ai-black' || presetMode === 'ai-white') {
-                    window.setTimeout(() => {
+                    aiTimerRef.current = window.setTimeout(() => {
+                      aiTimerRef.current = null;
                       if (!isHumanTurnForMode(presetMode, gameRef.current.turn())) {
                         runLocalAiMove(false);
                       }
@@ -1340,6 +1434,12 @@ function AppContent() {
               autoPlayDelayMs={autoPlayDelayMs}
               onToggleAutoPlay={(enabled) => {
                 if (!isAdmin) return;
+                if (!enabled) {
+                  cancelPendingEngine();
+                  setIsAiThinking(false);
+                  setIsAnimating(false);
+                  setActiveAnim(null);
+                }
                 setAutoPlayEnabled(enabled);
               }}
               onChangeAutoPlayDelay={setAutoPlayDelayMs}
@@ -1399,7 +1499,10 @@ function AppContent() {
                     disabled={isAnimating}
                     onChange={(e) => {
                       const val = e.target.value;
-                      if (aiTimerRef.current) window.clearTimeout(aiTimerRef.current);
+                      cancelPendingEngine();
+                      setIsAiThinking(false);
+                      setIsAnimating(false);
+                      setActiveAnim(null);
                       const isDenia = val === 'denia-black' || val === 'denia-white';
                       const nextMode: GameMode =
                         val === 'denia-black'
@@ -1410,6 +1513,7 @@ function AppContent() {
                       setBossDenia(isDenia);
                       if (isDenia) {
                         deniaLastSwitchPlyRef.current = gameRef.current.history().length;
+                        deniaLastEvalRef.current = null;
                         setDeniaOpeningId(pickRandomDeniaOpening(nextMode === 'ai-white' ? 'w' : 'b').id);
                         setDeniaPlaystyle(pickRandomPlaystyle());
                         setDeniaDialogEvent('start');
@@ -1417,7 +1521,8 @@ function AppContent() {
                       setGameMode(nextMode);
                       setAiVsAiRunning(false);
                       if (nextMode === 'ai-black' || nextMode === 'ai-white') {
-                        window.setTimeout(() => {
+                        aiTimerRef.current = window.setTimeout(() => {
+                          aiTimerRef.current = null;
                           if (!isHumanTurnForMode(nextMode, gameRef.current.turn())) {
                             runLocalAiMove(false);
                           }
@@ -1498,22 +1603,18 @@ function AppContent() {
             {bossDenia && (gameMode === 'ai-black' || gameMode === 'ai-white') && (
               <div
                 role="region"
-                aria-label={t('deniaTitle')}
+                aria-label="BOSS · ELO 9999 · Denia"
                 className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-[#8b1e2d]/40 bg-[var(--bg-surface)] px-4 py-3.5"
               >
                 <div className="min-w-0 flex-1 space-y-1">
                   <div className="flex flex-wrap items-center gap-2 text-xs">
                     <span className="font-mono font-bold tracking-wide text-[#8b1e2d] dark:text-[#f87171]">
-                      {t('deniaBadge')}
+                      BOSS · ELO 9999 · Denia
                     </span>
                     <span className="text-[var(--ink-muted)]">·</span>
-                    <span className="font-semibold text-[var(--ink-main)]">{t('deniaTitle')}</span>
-                    <span
-                      className={`inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold tracking-wider ${PLAYSTYLE_META[deniaPlaystyle].colorClass}`}
-                    >
-                      {PLAYSTYLE_META[deniaPlaystyle].label}
+                    <span className="font-medium text-[var(--ink-muted)]">
+                      Adaptive Playstyle • Unpredictable
                     </span>
-                    <span className="text-[var(--ink-muted)]">· {PLAYSTYLE_META[deniaPlaystyle].tagline[lang]}</span>
                   </div>
                   <p className="text-sm leading-relaxed text-[var(--ink-main)]">
                     “{getDeniaDialog(isAiThinking ? 'thinking' : deniaDialogEvent, lang)}”
@@ -1615,7 +1716,13 @@ function AppContent() {
                     </span>
                     <button
                       type="button"
-                      onClick={() => setAutoPlayEnabled(false)}
+                      onClick={() => {
+                        cancelPendingEngine();
+                        setIsAiThinking(false);
+                        setIsAnimating(false);
+                        setActiveAnim(null);
+                        setAutoPlayEnabled(false);
+                      }}
                       className="rounded border border-amber-300/40 px-2 py-0.5 text-[10px] font-semibold text-amber-100 hover:bg-purple-800"
                     >
                       Hentikan
@@ -1754,7 +1861,7 @@ function AppContent() {
                       isBusy={isBusy}
                       onExecuteCode={handleCodeInput}
                       onHint={handleHint}
-                      onAiMove={() => runLocalAiMove(false)}
+                      onAiMove={() => runLocalAiMove(false, true)}
                       onDemoCaroKann={handleDemoCaroKann}
                     />
                   )}

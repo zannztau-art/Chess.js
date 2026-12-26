@@ -281,11 +281,130 @@ body {
 }
 
 .anim-capture-piece {
-  animation: capturePieceOut 240ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: capturePieceOut 210ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform, opacity;
 }
 
 .anim-capture-ring {
-  animation: captureRingExpand 260ms ease-out forwards;
+  animation: captureRingExpand 220ms ease-out forwards;
+  will-change: transform, opacity;
+}
+
+@keyframes knightArcLift {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1);
+    filter: drop-shadow(0 0 0 rgba(0, 0, 0, 0));
+  }
+  45% {
+    transform: translate3d(0, -16%, 0) scale(1.13);
+    filter: drop-shadow(0 10px 10px rgba(0, 0, 0, 0.32));
+  }
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+    filter: drop-shadow(0 0 0 rgba(0, 0, 0, 0));
+  }
+}
+
+.anim-knight-arc {
+  animation: knightArcLift 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, filter;
+}
+
+@keyframes promoBurstGold {
+  0% {
+    transform: scale(0.32);
+    opacity: 0.95;
+  }
+  100% {
+    transform: scale(1.5);
+    opacity: 0;
+  }
+}
+
+@keyframes promoBurstCyan {
+  0% {
+    transform: scale(0.25);
+    opacity: 0.9;
+  }
+  100% {
+    transform: scale(1.28);
+    opacity: 0;
+  }
+}
+
+@keyframes promoFlashGlow {
+  0% {
+    transform: scale(0.35);
+    opacity: 0;
+  }
+  30% {
+    transform: scale(1.1);
+    opacity: 0.85;
+  }
+  100% {
+    transform: scale(1.45);
+    opacity: 0;
+  }
+}
+
+@keyframes promoMorphOut {
+  0% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  40% {
+    transform: scale(0.5);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(0.45);
+    opacity: 0;
+  }
+}
+
+@keyframes promoMorphIn {
+  0% {
+    transform: scale(0.55);
+    opacity: 0;
+  }
+  28% {
+    transform: scale(0.6);
+    opacity: 0.85;
+  }
+  66% {
+    transform: scale(1.25);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+.anim-promo-ring-gold {
+  animation: promoBurstGold 500ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform, opacity;
+}
+
+.anim-promo-ring-cyan {
+  animation: promoBurstCyan 480ms cubic-bezier(0.22, 1, 0.36, 1) 60ms forwards;
+  will-change: transform, opacity;
+}
+
+.anim-promo-glow {
+  background: radial-gradient(circle, rgba(251, 191, 36, 0.72) 0%, rgba(34, 211, 238, 0.42) 45%, transparent 72%);
+  animation: promoFlashGlow 480ms ease-out forwards;
+  will-change: transform, opacity;
+}
+
+.anim-promo-morph-out {
+  animation: promoMorphOut 460ms cubic-bezier(0.4, 0, 0.2, 1) forwards;
+  will-change: transform, opacity;
+}
+
+.anim-promo-morph-in {
+  animation: promoMorphIn 480ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform, opacity;
 }
 
 @keyframes pageSlideFromRight {

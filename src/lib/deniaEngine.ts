@@ -81,17 +81,72 @@ export function pickRandomPlaystyle(exclude?: DeniaPlaystyle): DeniaPlaystyle {
   return pool[Math.floor(Math.random() * pool.length)] ?? 'ABYSS';
 }
 
+export interface PlaystyleSwitchContext {
+  currentStyle?: DeniaPlaystyle;
+  isEndgame?: boolean;
+  inCheck?: boolean;
+  lastEvalWhiteCp?: number | null;
+}
+
+export function isEndgamePosition(fen: string): boolean {
+  const placement = fen.split(' ')[0] ?? '';
+  let nonPawnPieces = 0;
+  let queens = 0;
+  for (const ch of placement) {
+    const lower = ch.toLowerCase();
+    if (lower === 'q') {
+      queens++;
+      nonPawnPieces++;
+    } else if (lower === 'r' || lower === 'b' || lower === 'n') {
+      nonPawnPieces++;
+    }
+  }
+  return nonPawnPieces <= 6 || (queens === 0 && nonPawnPieces <= 8);
+}
+
 export function shouldSwitchPlaystyle(
   plyCount: number,
   lastSwitchPly: number,
   evalWhiteCp: number,
-  deniaColor: 'w' | 'b'
+  deniaColor: 'w' | 'b',
+  context?: PlaystyleSwitchContext
 ): DeniaPlaystyle | null {
   const diff = plyCount - lastSwitchPly;
+  const current = context?.currentStyle;
   const deniaEval = deniaColor === 'w' ? evalWhiteCp : -evalWhiteCp;
+
   if (deniaEval <= -180 && diff >= 4) return 'ASSASSIN';
   if (deniaEval >= 260 && diff >= 4) return 'ABYSS';
-  if (diff >= 10) return pickRandomPlaystyle();
+
+  // React to drastic eval swings (>= 150cp)
+  if (context?.lastEvalWhiteCp !== null && context?.lastEvalWhiteCp !== undefined && diff >= 2) {
+    const swing =
+      deniaColor === 'w'
+        ? evalWhiteCp - context.lastEvalWhiteCp
+        : context.lastEvalWhiteCp - evalWhiteCp;
+    if (Math.abs(swing) >= 150) {
+      if (swing <= -150) {
+        return current === 'FORTRESS' ? 'ASSASSIN' : 'FORTRESS';
+      }
+      return current === 'BERSERKER' ? 'ABYSS' : 'BERSERKER';
+    }
+  }
+
+  // React to immediate king danger / check threat
+  if (context?.inCheck && diff >= 2) {
+    const defensive: DeniaPlaystyle = deniaEval < -80 ? 'FORTRESS' : 'ASSASSIN';
+    if (defensive !== current) return defensive;
+  }
+
+  // Shift toward precision/defense in endgame
+  if (context?.isEndgame && diff >= 4 && (current === 'BERSERKER' || current === 'ASSASSIN')) {
+    return deniaEval >= 80 ? 'ABYSS' : 'FORTRESS';
+  }
+
+  // Periodic silent switch every 4-6 full moves (8-12 plies)
+  if (diff >= 12) return pickRandomPlaystyle(current);
+  if (diff >= 8 && Math.random() < 0.6) return pickRandomPlaystyle(current);
+
   return null;
 }
 
@@ -189,12 +244,12 @@ export const DENIA_DIALOGS: Record<DeniaDialogEvent, Record<LanguageCode, string
     zh: '展现你最精准的计算吧。别指望我会手下留情。',
   },
   thinking: {
-    id: 'Membaca garis terdalam... tunggu sebentar.',
-    en: 'Scanning the deepest lines... hold on.',
-    es: 'Analizando las líneas más profundas... espera un segundo.',
-    ru: 'Просчитываю глубокие варианты... секунду.',
-    ja: '最深のラインを演算中……少し待って。',
-    zh: '正在推演最深变化……稍等。',
+    id: 'Membaca niatmu...',
+    en: 'Reading your intentions...',
+    es: 'Leyendo tus intenciones...',
+    ru: 'Читаю твои намерения...',
+    ja: 'あなたの意図を読んでいる……',
+    zh: '正在洞察你的意图……',
   },
   blunder: {
     id: 'Celah kecil itu cukup fatal. Apakah kau benar-benar ingin menyerahkan posisi ini?',
@@ -213,12 +268,12 @@ export const DENIA_DIALOGS: Record<DeniaDialogEvent, Record<LanguageCode, string
     zh: '那种网红陷阱对我没用。准备好接受反击吧。',
   },
   mode_switch: {
-    id: 'Pola permainan berubah. Aku mengganti mode evaluasi sekarang.',
-    en: 'The position shifted. Switching evaluation mode now.',
-    es: 'La posición cambió. Cambio mi modo de evaluación ahora.',
-    ru: 'Позиция изменилась. Переключаю режим оценки.',
-    ja: '局面の流れが変わったわ。評価モードを切り替える。',
-    zh: '局势变化了，我正在切换战术模式。',
+    id: 'Tunjukkan kalkulasi terbaikmu. Jangan harap aku mengalah begitu saja.',
+    en: 'Show me your cleanest calculation. Do not expect me to hold back.',
+    es: 'Muéstrame tu mejor cálculo. No esperes que baje el ritmo.',
+    ru: 'Покажи свой лучший расчёт. Не жди, что я буду поддаваться.',
+    ja: '最善の読みを見せてみなさい。手加減するつもりはないわ。',
+    zh: '展现你最精准的计算吧。别指望我会手下留情。',
   },
   checkmate_denia: {
     id: 'Skakmat. Permainan yang menarik, tetapi masih banyak ruang untuk meningkat.',
@@ -382,11 +437,15 @@ function scoreMoveOrdering(
   killerList?: string[]
 ): number {
   let score = 0;
+  // Strict order: PV/Hash -> Mate -> MVV-LVA capture -> Check -> Promotion -> Killer -> Castling
   if (ttBestSan && move.san === ttBestSan) score += 100000;
   if (move.san.includes('#')) {
     score += 90000;
   } else if (move.captured) {
-    score += 20000 + DENIA_VALUES[move.captured] * 12 - DENIA_VALUES[move.piece];
+    score += 25000 + DENIA_VALUES[move.captured] * 12 - DENIA_VALUES[move.piece];
+  }
+  if (move.san.includes('+')) {
+    score += 20000;
   }
   if (move.promotion) {
     score += 18000 + DENIA_VALUES[move.promotion];
@@ -394,9 +453,6 @@ function scoreMoveOrdering(
   if (killerList) {
     if (killerList[0] === move.san) score += 12000;
     else if (killerList[1] === move.san) score += 11000;
-  }
-  if (move.san.includes('+')) {
-    score += 1500;
   }
   if (move.flags.includes('k') || move.flags.includes('q')) {
     score += 450;
@@ -418,6 +474,10 @@ function quiescence(
     return colorSign * evaluateBoardRawWhite(game, ctx.style);
   }
 
+  if (game.isCheckmate()) {
+    return -MATE_SCORE + 20;
+  }
+
   const inCheckNow = game.isCheck();
   const standPat = colorSign * evaluateBoardRawWhite(game, ctx.style);
   if (!inCheckNow) {
@@ -426,19 +486,23 @@ function quiescence(
   }
   if (qDepth <= 0) return standPat;
 
-  const tactics = game
+  const allTactics = game
     .moves({ verbose: true })
     .filter((m) => inCheckNow || m.captured || m.promotion || m.san.includes('+'))
     .sort((a, b) => scoreMoveOrdering(b) - scoreMoveOrdering(a));
 
-  if (inCheckNow && tactics.length === 0) {
+  if (inCheckNow && allTactics.length === 0) {
     return -MATE_SCORE + 20;
   }
 
-  // Cap check extensions tightly to stay responsive
-  const limit = inCheckNow ? tactics.length : Math.min(tactics.length, 10);
-  for (let i = 0; i < limit; i++) {
-    const mv = tactics[i];
+  // Always examine every capture/promotion to prevent hanging pieces; cap quiet checks tightly
+  let quietChecksUsed = 0;
+  for (let i = 0; i < allTactics.length; i++) {
+    const mv = allTactics[i];
+    if (!inCheckNow && !mv.captured && !mv.promotion) {
+      if (qDepth < 2 || quietChecksUsed >= 4) continue;
+      quietChecksUsed++;
+    }
     game.move(mv);
     const score = -quiescence(game, -beta, -alpha, -colorSign, qDepth - 1, ctx);
     game.undo();
@@ -480,7 +544,7 @@ function negamax(
   }
 
   if (depth <= 0) {
-    return quiescence(game, alpha, beta, colorSign, 2, ctx);
+    return quiescence(game, alpha, beta, colorSign, 3, ctx);
   }
 
   const alphaOrig = alpha;
@@ -681,6 +745,73 @@ export function getBestDeniaMove(
   }
 
   const colorSign = game.turn() === 'w' ? 1 : -1;
+  const sideToMove = game.turn();
+  const inCheckNow = game.isCheck();
+
+  // Compute opening anti-repetition / back-and-forth penalties safely from move history
+  const openingPenaltyBySan = new Map<string, number>();
+  if (options?.history && options.history.length >= 2 && options.history.length <= 16 && !inCheckNow) {
+    try {
+      const replay = new Chess();
+      const ownMoves: Move[] = [];
+      for (const san of options.history) {
+        const applied = replay.move(san);
+        if (!applied) break;
+        if (applied.color === sideToMove) ownMoves.push(applied);
+      }
+      if (ownMoves.length > 0 && replay.fen().split(' ')[0] === fen.split(' ')[0]) {
+        const prevOwn = ownMoves[ownMoves.length - 1];
+        const pieceMoveCount = new Map<string, number>();
+        const visitedSquaresByPiece = new Map<string, Set<string>>();
+        let hasCastled = false;
+
+        for (const om of ownMoves) {
+          if (om.flags.includes('k') || om.flags.includes('q')) {
+            hasCastled = true;
+            continue;
+          }
+          if (om.piece === 'p') continue;
+          const key = om.piece;
+          pieceMoveCount.set(key, (pieceMoveCount.get(key) ?? 0) + 1);
+          const set = visitedSquaresByPiece.get(key) ?? new Set<string>();
+          set.add(om.from);
+          set.add(om.to);
+          visitedSquaresByPiece.set(key, set);
+        }
+
+        for (const mv of rootMoves) {
+          if (
+            mv.captured ||
+            mv.promotion ||
+            mv.san.includes('+') ||
+            mv.san.includes('#') ||
+            mv.flags.includes('k') ||
+            mv.flags.includes('q') ||
+            mv.piece === 'p'
+          ) {
+            continue;
+          }
+          let penalty = 0;
+          // Immediate back-and-forth reversal (e.g. Qb3 -> Qd1, Nc3 -> Nb1)
+          if (mv.piece === prevOwn.piece && mv.from === prevOwn.to && mv.to === prevOwn.from) {
+            penalty += 65;
+          } else if (visitedSquaresByPiece.get(mv.piece)?.has(mv.to)) {
+            penalty += 40;
+          }
+          // Discourage moving the same non-pawn piece repeatedly before castling/development
+          if (!hasCastled) {
+            const count = pieceMoveCount.get(mv.piece) ?? 0;
+            if (mv.piece === 'q' && count >= 1) penalty += 35;
+            else if (count >= 2) penalty += 25;
+          }
+          if (penalty > 0) openingPenaltyBySan.set(mv.san, penalty);
+        }
+      }
+    } catch {
+      // Ignore invalid partial history strings
+    }
+  }
+
   const ctx: SearchContext = {
     nodes: 0,
     maxNodes,
@@ -696,7 +827,7 @@ export function getBestDeniaMove(
   let depthReached = 0;
 
   for (let d = 1; d <= targetDepth; d++) {
-    const iterResults: Array<{ mv: Move; score: number }> = [];
+    const iterResults: Array<{ mv: Move; score: number; rankScore: number }> = [];
     let alpha = -Infinity;
     const beta = Infinity;
 
@@ -705,19 +836,23 @@ export function getBestDeniaMove(
       const score = -negamax(game, d - 1, 1, -beta, -alpha, -colorSign, ctx);
       game.undo();
       if (ctx.aborted) break;
-      iterResults.push({ mv, score });
-      if (score > alpha) alpha = score;
+      const isMate = Math.abs(score) >= MATE_SCORE - 100;
+      const penalty = isMate ? 0 : (openingPenaltyBySan.get(mv.san) ?? 0);
+      const rankScore = score - penalty;
+      iterResults.push({ mv, score, rankScore });
+      // Widen alpha window safely by max penalty so penalized moves don't falsely prune valid saves
+      if (rankScore > alpha) alpha = rankScore;
     }
 
     if (ctx.aborted || iterResults.length === 0) break;
-    iterResults.sort((a, b) => b.score - a.score);
+    iterResults.sort((a, b) => b.rankScore - a.rankScore);
 
     // Zero randomness except near-equal non-mate top moves (<= 5 cp = 0.05 pawn)
-    const topScore = iterResults[0].score;
-    const isMateScore = Math.abs(topScore) >= MATE_SCORE - 100;
+    const topRankScore = iterResults[0].rankScore;
+    const isMateScore = Math.abs(iterResults[0].score) >= MATE_SCORE - 100;
     const tied = isMateScore
       ? [iterResults[0]]
-      : iterResults.filter((r) => topScore - r.score <= 5 && Math.abs(r.score) < MATE_SCORE - 100);
+      : iterResults.filter((r) => topRankScore - r.rankScore <= 5 && Math.abs(r.score) < MATE_SCORE - 100);
     const chosen =
       !refutedTrap && tied.length > 1
         ? tied[Math.floor(Math.random() * tied.length)]
