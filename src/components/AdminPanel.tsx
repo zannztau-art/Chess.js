@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Bot,
@@ -22,6 +22,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth, PRIMARY_ADMIN_UID } from '../contexts/AuthContext';
+import { useLanguage } from '../contexts/LanguageContext';
 import {
   adminForceDeleteRoom,
   adminResetPlayerStats,
@@ -39,13 +40,158 @@ import { PlayerProfileAvatar, TierTag } from './ProfileBadgeSet';
 type AdminTab = 'players' | 'rooms' | 'settings';
 
 export type AutoPlayDelayMs = 300 | 600 | 1000;
+export type AutoPlayDepth = 3 | 4 | 5 | 6;
+
+interface AdminAutoPlayBarProps {
+  isAdmin: boolean;
+  userUid?: string | null;
+  enabled: boolean;
+  delayMs: AutoPlayDelayMs;
+  depth: AutoPlayDepth;
+  onToggle: (enabled: boolean) => void;
+  onChangeDelay: (delayMs: AutoPlayDelayMs) => void;
+  onChangeDepth: (depth: AutoPlayDepth) => void;
+  onStepBestMove?: () => void;
+  stepDisabled?: boolean;
+  hintKey?: 'autoPlayPvpHint' | 'autoPlaySimHint';
+}
+
+export function AdminAutoPlayBar({
+  isAdmin,
+  userUid,
+  enabled,
+  delayMs,
+  depth,
+  onToggle,
+  onChangeDelay,
+  onChangeDepth,
+  onStepBestMove,
+  stepDisabled = false,
+  hintKey,
+}: AdminAutoPlayBarProps) {
+  const { t } = useLanguage();
+  // Hard gate: never render for non-admin accounts
+  if (!isAdmin && userUid !== PRIMARY_ADMIN_UID) return null;
+
+  return (
+    <div
+      role="region"
+      aria-label={t('autoPlayTitle')}
+      className={`space-y-2 rounded-xl border p-2.5 transition-colors ${
+        enabled
+          ? 'border-amber-400/60 bg-purple-950/90 text-amber-100 shadow-sm'
+          : 'border-purple-500/35 bg-[var(--bg-surface)] text-[var(--ink-main)]'
+      }`}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5">
+          <Bot
+            className={`h-3.5 w-3.5 shrink-0 ${enabled ? 'text-amber-300' : 'text-purple-600 dark:text-purple-300'}`}
+            aria-hidden="true"
+          />
+          <span
+            className={`text-[11px] font-bold tracking-wide uppercase ${
+              enabled ? 'text-amber-200' : 'text-purple-700 dark:text-purple-200'
+            }`}
+          >
+            {t('autoPlayTitle')}
+          </span>
+          {enabled && (
+            <span className="rounded bg-amber-400/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-200 tabular-nums">
+              {t('autoPlayActive')} ({delayMs}ms)
+            </span>
+          )}
+        </div>
+
+        <button
+          type="button"
+          onClick={() => onToggle(!enabled)}
+          className={`inline-flex min-h-[30px] items-center gap-1 rounded-lg px-2.5 text-[11px] font-bold transition-colors ${
+            enabled
+              ? 'border border-amber-300/60 bg-amber-400 text-purple-950 hover:bg-amber-300'
+              : 'border border-purple-500/40 bg-purple-600 text-white hover:bg-purple-700'
+          }`}
+        >
+          {enabled ? (
+            <>
+              <Pause className="h-3 w-3" aria-hidden="true" />
+              {t('autoPlayTurnOff')}
+            </>
+          ) : (
+            <>
+              <Play className="h-3 w-3" aria-hidden="true" />
+              {t('autoPlayTurnOn')}
+            </>
+          )}
+        </button>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-1.5">
+        <select
+          value={delayMs}
+          aria-label={t('autoPlaySpeedLabel')}
+          onChange={(e) => onChangeDelay(Number(e.target.value) as AutoPlayDelayMs)}
+          className={`min-h-[30px] min-w-0 flex-1 rounded-md border px-2 text-[11px] font-semibold focus:outline-none ${
+            enabled
+              ? 'border-amber-300/35 bg-purple-900/90 text-amber-100'
+              : 'border-[var(--border)] bg-[var(--bg-page)] text-[var(--ink-main)]'
+          }`}
+        >
+          <option value={300}>{t('autoPlaySpeedFast')}</option>
+          <option value={600}>{t('autoPlaySpeedNormal')}</option>
+          <option value={1000}>{t('autoPlaySpeedSlow')}</option>
+        </select>
+
+        <select
+          value={depth}
+          aria-label={t('autoPlayDepthLabel')}
+          onChange={(e) => onChangeDepth(Number(e.target.value) as AutoPlayDepth)}
+          className={`min-h-[30px] min-w-0 flex-1 rounded-md border px-2 text-[11px] font-semibold focus:outline-none ${
+            enabled
+              ? 'border-amber-300/35 bg-purple-900/90 text-amber-100'
+              : 'border-[var(--border)] bg-[var(--bg-page)] text-[var(--ink-main)]'
+          }`}
+        >
+          <option value={3}>{t('autoPlayDepthSmart')}</option>
+          <option value={4}>{t('autoPlayDepthMaster')}</option>
+          <option value={5}>{t('autoPlayDepthGm')}</option>
+          <option value={6}>{t('autoPlayDepthMax')}</option>
+        </select>
+
+        {onStepBestMove && (
+          <button
+            type="button"
+            disabled={stepDisabled}
+            onClick={onStepBestMove}
+            className={`inline-flex min-h-[30px] shrink-0 items-center gap-1 rounded-md border px-2.5 text-[11px] font-semibold transition-colors disabled:opacity-50 ${
+              enabled
+                ? 'border-amber-300/45 bg-purple-800 text-amber-100 hover:bg-purple-700'
+                : 'border-[var(--border-strong)] bg-[var(--bg-page)] text-[var(--ink-main)] hover:bg-[var(--bg-inset)]'
+            }`}
+          >
+            <StepForward className="h-3 w-3" aria-hidden="true" />
+            {t('autoPlayStepBtn')}
+          </button>
+        )}
+      </div>
+
+      {hintKey && (
+        <p className={`text-[10px] leading-snug ${enabled ? 'text-amber-200/80' : 'text-[var(--ink-muted)]'}`}>
+          {t(hintKey)}
+        </p>
+      )}
+    </div>
+  );
+}
 
 interface AdminPanelProps {
   onBack: () => void;
   autoPlayEnabled?: boolean;
   autoPlayDelayMs?: AutoPlayDelayMs;
+  autoPlayDepth?: AutoPlayDepth;
   onToggleAutoPlay?: (enabled: boolean) => void;
   onChangeAutoPlayDelay?: (delayMs: AutoPlayDelayMs) => void;
+  onChangeAutoPlayDepth?: (depth: AutoPlayDepth) => void;
   onStepBestMove?: () => void;
   onOpenSimulator?: () => void;
 }
@@ -81,12 +227,15 @@ export function AdminPanel({
   onBack,
   autoPlayEnabled = false,
   autoPlayDelayMs = 600,
+  autoPlayDepth = 4,
   onToggleAutoPlay,
   onChangeAutoPlayDelay,
+  onChangeAutoPlayDepth,
   onStepBestMove,
   onOpenSimulator,
 }: AdminPanelProps) {
   const { user, isAdmin, appSettings } = useAuth();
+  const { t } = useLanguage();
   const [activeTab, setActiveTab] = useState<AdminTab>('players');
 
   // Players state
@@ -112,11 +261,14 @@ export function AdminPanel({
   const [maintenanceMode, setMaintenanceMode] = useState(appSettings.maintenanceMode);
   const [defaultInitialElo, setDefaultInitialElo] = useState(String(appSettings.defaultInitialElo));
   const [savingSettings, setSavingSettings] = useState(false);
+  const settingsDirtyRef = useRef(false);
 
   // Feedback toast-like banner
   const [notice, setNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
 
   useEffect(() => {
+    // Prevent incoming Firestore snapshots from overwriting unsaved admin edits
+    if (settingsDirtyRef.current) return;
     setAnnouncementEnabled(appSettings.announcementEnabled);
     setAnnouncementText(appSettings.announcementText);
     setMaintenanceMode(appSettings.maintenanceMode);
@@ -339,6 +491,7 @@ export function AdminPanel({
         maintenanceMode,
         defaultInitialElo: parsedElo,
       });
+      settingsDirtyRef.current = false;
       showNotice('success', 'Pengaturan global tersimpan dan langsung aktif.');
     } catch (err) {
       showNotice('error', err instanceof Error ? err.message : 'Gagal menyimpan pengaturan global.');
@@ -438,13 +591,25 @@ export function AdminPanel({
           <div className="flex flex-wrap items-center gap-2">
             <select
               value={autoPlayDelayMs}
-              aria-label="Jeda Auto-Play"
+              aria-label={t('autoPlaySpeedLabel')}
               onChange={(e) => onChangeAutoPlayDelay?.(Number(e.target.value) as AutoPlayDelayMs)}
               className="min-h-[38px] rounded-lg border border-[var(--border)] bg-[var(--bg-page)] px-2.5 text-xs font-semibold text-[var(--ink-main)]"
             >
-              <option value={300}>300 ms (Cepat)</option>
-              <option value={600}>600 ms (Normal)</option>
-              <option value={1000}>1000 ms (Santai)</option>
+              <option value={300}>{t('autoPlaySpeedFast')}</option>
+              <option value={600}>{t('autoPlaySpeedNormal')}</option>
+              <option value={1000}>{t('autoPlaySpeedSlow')}</option>
+            </select>
+
+            <select
+              value={autoPlayDepth}
+              aria-label={t('autoPlayDepthLabel')}
+              onChange={(e) => onChangeAutoPlayDepth?.(Number(e.target.value) as AutoPlayDepth)}
+              className="min-h-[38px] rounded-lg border border-[var(--border)] bg-[var(--bg-page)] px-2.5 text-xs font-semibold text-[var(--ink-main)]"
+            >
+              <option value={3}>{t('autoPlayDepthSmart')}</option>
+              <option value={4}>{t('autoPlayDepthMaster')}</option>
+              <option value={5}>{t('autoPlayDepthGm')}</option>
+              <option value={6}>{t('autoPlayDepthMax')}</option>
             </select>
 
             <button
@@ -920,7 +1085,10 @@ export function AdminPanel({
                   <input
                     type="checkbox"
                     checked={announcementEnabled}
-                    onChange={(e) => setAnnouncementEnabled(e.target.checked)}
+                    onChange={(e) => {
+                      settingsDirtyRef.current = true;
+                      setAnnouncementEnabled(e.target.checked);
+                    }}
                     className="h-4 w-4 accent-[var(--accent)]"
                   />
                   {announcementEnabled ? 'Aktif' : 'Nonaktif'}
@@ -930,12 +1098,26 @@ export function AdminPanel({
                 rows={3}
                 maxLength={280}
                 value={announcementText}
-                onChange={(e) => setAnnouncementText(e.target.value)}
+                onChange={(e) => {
+                  settingsDirtyRef.current = true;
+                  setAnnouncementText(e.target.value);
+                }}
                 placeholder="Tulis pengumuman singkat untuk seluruh pemain (maks. 280 karakter)..."
                 className="w-full rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-3 py-2 text-sm text-[var(--ink-main)] focus:border-[var(--accent)] focus:outline-none"
               />
-              <div className="text-right text-[11px] text-[var(--ink-muted)] tabular-nums">
-                {announcementText.length}/280
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                {announcementEnabled && !announcementText.trim() ? (
+                  <span className="font-medium text-amber-700 dark:text-amber-300">
+                    Isi teks pengumuman agar banner tampil ke seluruh pengguna.
+                  </span>
+                ) : (
+                  <span className="text-[var(--ink-muted)]">
+                    Tampil di atas seluruh halaman &amp; dapat ditutup pengguna.
+                  </span>
+                )}
+                <span className="text-[var(--ink-muted)] tabular-nums">
+                  {announcementText.length}/280
+                </span>
               </div>
             </div>
 
@@ -954,7 +1136,10 @@ export function AdminPanel({
                 <input
                   type="checkbox"
                   checked={maintenanceMode}
-                  onChange={(e) => setMaintenanceMode(e.target.checked)}
+                  onChange={(e) => {
+                    settingsDirtyRef.current = true;
+                    setMaintenanceMode(e.target.checked);
+                  }}
                   className="h-4 w-4 accent-amber-600"
                 />
                 {maintenanceMode ? 'ON' : 'OFF'}
@@ -975,7 +1160,10 @@ export function AdminPanel({
                   min={MIN_ELO}
                   max={MAX_ELO}
                   value={defaultInitialElo}
-                  onChange={(e) => setDefaultInitialElo(e.target.value)}
+                  onChange={(e) => {
+                    settingsDirtyRef.current = true;
+                    setDefaultInitialElo(e.target.value);
+                  }}
                   className="mt-2 min-h-[42px] w-full max-w-[180px] rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-3 font-mono text-base font-bold text-[var(--ink-main)] tabular-nums focus:border-[var(--accent)] focus:outline-none"
                 />
               </label>

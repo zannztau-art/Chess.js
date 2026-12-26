@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Chess, type Move, type PieceSymbol, type Square } from 'chess.js';
-import { ArrowLeft, ArrowUpDown, BookOpen, Bot, Moon, Pause, Play, RotateCcw, Shield, Sun, Undo2, User, Volume2, VolumeX } from 'lucide-react';
+import { ArrowLeft, ArrowUpDown, BookOpen, Megaphone, Moon, Pause, Play, RotateCcw, Shield, Sun, Undo2, User, Volume2, VolumeX, X } from 'lucide-react';
 import {
   evalToPercentage,
   evaluateBoard,
@@ -28,9 +28,9 @@ import { PromotionModal } from './components/PromotionModal';
 import { LobbyView } from './components/LobbyView';
 import { LobbyHubView, type PvPStartTab } from './components/LobbyHubView';
 import { AccountModal } from './components/AccountModal';
-import { AdminPanel, type AutoPlayDelayMs } from './components/AdminPanel';
+import { AdminAutoPlayBar, AdminPanel, type AutoPlayDelayMs, type AutoPlayDepth } from './components/AdminPanel';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { AuthProvider, useAuth } from './contexts/AuthContext';
+import { AuthProvider, PRIMARY_ADMIN_UID, useAuth } from './contexts/AuthContext';
 import { LanguageProvider, useLanguage } from './contexts/LanguageContext';
 import { LANGUAGES, type LanguageCode } from './lib/i18n';
 import { COACH_STORAGE_KEY, DEFAULT_COACH_ID, getCoachById, isValidCoachId, type CoachId } from './lib/coaches';
@@ -61,11 +61,6 @@ import {
   type AmbientTheme,
 } from './lib/ambientAudio';
 
-const AMBIENT_THEME_OPTIONS: ReadonlyArray<{ id: AmbientTheme; label: string }> = [
-  { id: 'off', label: 'Off / Senyap' },
-  { id: 'lofi', label: 'Lo-Fi Focus' },
-  { id: 'hall', label: 'Grandmaster Hall' },
-];
 import { getAvatarGlyph } from './lib/profileService';
 import { TIER_VISUALS } from './lib/badges';
 import { MatchOutcomeOverlay, type MatchOutcomeKind } from './components/MatchOutcomeOverlay';
@@ -77,6 +72,12 @@ import {
   TEMPLATE_STORAGE_KEY,
   type BoardTemplateId,
 } from './lib/templates';
+
+const AUTO_PLAY_DELAY_KEY = 'chess_js_autoplay_delay';
+const AUTO_PLAY_DEPTH_KEY = 'chess_js_autoplay_depth';
+const ANNOUNCEMENT_DISMISS_KEY = 'chess_js_dismissed_announcement';
+
+const AMBIENT_THEME_IDS: ReadonlyArray<AmbientTheme> = ['off', 'lofi', 'hall'];
 
 type AppView = 'hub' | 'simulator' | 'lobby' | 'admin';
 type RightTab = 'chat' | 'code' | 'scoresheet';
@@ -105,6 +106,7 @@ export default function App() {
 function AppContent() {
   const { user, profile, isAdmin, appSettings } = useAuth();
   const { lang, setLang, t } = useLanguage();
+  const canUseAutoPlay = isAdmin || user?.uid === PRIMARY_ADMIN_UID;
   const [accountOpen, setAccountOpen] = useState(false);
   const gameRef = useRef<Chess>(new Chess());
   const nextIdRef = useRef(1);
@@ -145,9 +147,35 @@ function AppContent() {
   // Ambient Web Audio API state
   const [audioState, setAudioState] = useState<AmbientAudioPrefs>(() => loadAmbientPrefs());
 
-  // Admin-only Auto-Play Engine state
+  // Admin-only Auto-Play Engine state (synced across AdminPanel, Simulator & PvP)
   const [autoPlayEnabled, setAutoPlayEnabled] = useState(false);
-  const [autoPlayDelayMs, setAutoPlayDelayMs] = useState<AutoPlayDelayMs>(600);
+  const [autoPlayDelayMs, setAutoPlayDelayMs] = useState<AutoPlayDelayMs>(() => {
+    try {
+      const saved = Number(window.localStorage.getItem(AUTO_PLAY_DELAY_KEY));
+      if (saved === 300 || saved === 600 || saved === 1000) return saved;
+    } catch {
+      // Ignore storage errors
+    }
+    return 600;
+  });
+  const [autoPlayDepth, setAutoPlayDepth] = useState<AutoPlayDepth>(() => {
+    try {
+      const saved = Number(window.localStorage.getItem(AUTO_PLAY_DEPTH_KEY));
+      if (saved === 3 || saved === 4 || saved === 5 || saved === 6) return saved;
+    } catch {
+      // Ignore storage errors
+    }
+    return 4;
+  });
+
+  // Dismissed announcement text tracker (automatically resets when admin changes or clears the text)
+  const [dismissedAnnouncement, setDismissedAnnouncement] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem(ANNOUNCEMENT_DISMISS_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
 
   // Move quality badges (plyIndex -> MoveClassification)
   const [moveQualities, setMoveQualities] = useState<Record<number, MoveClassification>>({});
@@ -293,12 +321,44 @@ function AppContent() {
     };
   }, [cancelPendingEngine]);
 
+  // Persist Admin Auto-Play preferences (delay & depth only; enabled defaults to false on reload)
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(AUTO_PLAY_DELAY_KEY, String(autoPlayDelayMs));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [autoPlayDelayMs]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(AUTO_PLAY_DEPTH_KEY, String(autoPlayDepth));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [autoPlayDepth]);
+
+  // Clear stale dismissed announcement key when announcement is turned off or emptied
+  useEffect(() => {
+    const trimmed = appSettings.announcementText.trim();
+    if (!appSettings.announcementEnabled || !trimmed) {
+      if (dismissedAnnouncement) {
+        setDismissedAnnouncement('');
+      }
+      try {
+        window.localStorage.removeItem(ANNOUNCEMENT_DISMISS_KEY);
+      } catch {
+        // Ignore storage errors
+      }
+    }
+  }, [appSettings.announcementEnabled, appSettings.announcementText, dismissedAnnouncement]);
+
   // Automatically disable Admin Auto-Play if user is not Admin
   useEffect(() => {
-    if (!isAdmin && autoPlayEnabled) {
+    if (!canUseAutoPlay && autoPlayEnabled) {
       setAutoPlayEnabled(false);
     }
-  }, [isAdmin, autoPlayEnabled]);
+  }, [canUseAutoPlay, autoPlayEnabled]);
 
   const navigateTo = useCallback((next: AppView) => {
     setView((prev) => {
@@ -394,9 +454,10 @@ function AppContent() {
     bossDenia,
     deniaPlaystyle,
     deniaOpeningId,
-    isAdmin,
+    isAdmin: canUseAutoPlay,
     autoPlayEnabled,
     autoPlayDelayMs,
+    autoPlayDepth,
     aiDepth,
     aiWhiteDepth,
     aiBlackDepth,
@@ -416,9 +477,10 @@ function AppContent() {
     bossDenia,
     deniaPlaystyle,
     deniaOpeningId,
-    isAdmin,
+    isAdmin: canUseAutoPlay,
     autoPlayEnabled,
     autoPlayDelayMs,
+    autoPlayDepth,
     aiDepth,
     aiWhiteDepth,
     aiBlackDepth,
@@ -675,10 +737,13 @@ function AppContent() {
         }
         return;
       }
+      const depth = stateRef.current.autoPlayDepth;
+      const maxMs = depth >= 6 ? 2600 : depth === 5 ? 1900 : depth === 4 ? 1200 : 700;
+      const maxNodes = depth >= 6 ? 180000 : depth === 5 ? 115000 : depth === 4 ? 65000 : 35000;
       const deniaRes = getBestDeniaMove(fenBefore, {
-        depth: DENIA_DEFAULT_DEPTH,
-        maxMs: 1200,
-        maxNodes: 60000,
+        depth,
+        maxMs,
+        maxNodes,
         style: stateRef.current.deniaPlaystyle,
         history: historyBefore,
         useOpeningBook: true,
@@ -728,7 +793,7 @@ function AppContent() {
 
   // Admin-only Auto-Play timer loop (only runs in Simulator when it's human's turn and no engine is thinking)
   useEffect(() => {
-    if (!isAdmin || !autoPlayEnabled || view !== 'simulator') return;
+    if (!canUseAutoPlay || !autoPlayEnabled || view !== 'simulator') return;
     if (isGameOver) {
       setAutoPlayEnabled(false);
       return;
@@ -752,7 +817,7 @@ function AppContent() {
         autoPlayTimerRef.current = null;
       }
     };
-  }, [isAdmin, autoPlayEnabled, autoPlayDelayMs, view, isGameOver, isBusy, isHumanTurn, handleStepBestMove]);
+  }, [canUseAutoPlay, autoPlayEnabled, autoPlayDelayMs, view, isGameOver, isBusy, isHumanTurn, handleStepBestMove]);
 
   const sendChatToApi = useCallback(
     async (userMessage: string, isAutoTurn = false) => {
@@ -1227,7 +1292,7 @@ function AppContent() {
               <button
                 type="button"
                 onClick={handleAmbientMuteToggle}
-                aria-label={audioState.muted || audioState.theme === 'off' ? 'Aktifkan musik latar' : 'Bisukan musik latar'}
+                aria-label={audioState.muted || audioState.theme === 'off' ? t('audioEnableAria') : t('audioMuteAria')}
                 className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-main)] hover:bg-[var(--bg-inset)]"
               >
                 {audioState.muted || audioState.theme === 'off' ? (
@@ -1239,12 +1304,12 @@ function AppContent() {
               <select
                 value={audioState.theme}
                 onChange={(e) => handleAmbientThemeChange(e.target.value as AmbientTheme)}
-                aria-label="Tema musik latar"
+                aria-label={t('audioThemeAria')}
                 className="h-7 rounded border-0 bg-transparent pr-1 text-[11px] font-semibold text-[var(--ink-main)] focus:outline-none"
               >
-                {AMBIENT_THEME_OPTIONS.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.label}
+                {AMBIENT_THEME_IDS.map((themeId) => (
+                  <option key={themeId} value={themeId}>
+                    {themeId === 'off' ? t('audioOff') : themeId === 'lofi' ? t('audioLofi') : t('audioHall')}
                   </option>
                 ))}
               </select>
@@ -1255,7 +1320,7 @@ function AppContent() {
                 step={0.05}
                 value={audioState.volume}
                 onChange={(e) => handleAmbientVolumeChange(Number(e.target.value))}
-                aria-label="Volume musik latar"
+                aria-label={t('audioVolumeAria')}
                 className="h-1.5 w-16 cursor-pointer accent-[var(--accent)]"
               />
             </div>
@@ -1277,15 +1342,15 @@ function AppContent() {
               ))}
             </select>
 
-            {isAdmin && (
+            {canUseAutoPlay && (
               <button
                 type="button"
                 onClick={() => navigateTo('admin')}
-                aria-label="Admin Panel"
+                aria-label={t('hubAdminPanel')}
                 className="inline-flex min-h-[34px] min-w-[34px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--accent)]/40 bg-[var(--accent)]/10 px-2 text-xs font-bold text-[var(--accent)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] sm:min-h-[40px] sm:px-3"
               >
                 <Shield className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true" />
-                <span className="hidden md:inline">Admin</span>
+                <span className="hidden md:inline">{t('hubAdminPanel')}</span>
               </button>
             )}
 
@@ -1338,7 +1403,7 @@ function AppContent() {
             <button
               type="button"
               onClick={handleAmbientMuteToggle}
-              aria-label={audioState.muted || audioState.theme === 'off' ? 'Aktifkan musik latar' : 'Bisukan musik latar'}
+              aria-label={audioState.muted || audioState.theme === 'off' ? t('audioEnableAria') : t('audioMuteAria')}
               className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--bg-page)] text-[var(--ink-main)]"
             >
               {audioState.muted || audioState.theme === 'off' ? (
@@ -1350,12 +1415,12 @@ function AppContent() {
             <select
               value={audioState.theme}
               onChange={(e) => handleAmbientThemeChange(e.target.value as AmbientTheme)}
-              aria-label="Tema musik latar"
+              aria-label={t('audioThemeAria')}
               className="min-h-[32px] min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-[var(--bg-page)] px-2 text-xs font-semibold text-[var(--ink-main)]"
             >
-              {AMBIENT_THEME_OPTIONS.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.label}
+              {AMBIENT_THEME_IDS.map((themeId) => (
+                <option key={themeId} value={themeId}>
+                  {themeId === 'off' ? t('audioOff') : themeId === 'lofi' ? t('audioLofi') : t('audioHall')}
                 </option>
               ))}
             </select>
@@ -1366,7 +1431,7 @@ function AppContent() {
               step={0.05}
               value={audioState.volume}
               onChange={(e) => handleAmbientVolumeChange(Number(e.target.value))}
-              aria-label="Volume musik latar"
+              aria-label={t('audioVolumeAria')}
               className="h-1.5 w-24 shrink-0 cursor-pointer accent-[var(--accent)]"
             />
           </div>
@@ -1374,6 +1439,44 @@ function AppContent() {
       </header>
 
       <main className="mx-auto max-w-[1220px] overflow-x-clip px-4 py-6 sm:px-6 sm:py-8">
+        {/* Global dismissible Announcement Banner across Hub, Simulator, PvP & Admin */}
+        {(() => {
+          const trimmedText = appSettings.announcementText.trim();
+          const showBanner =
+            appSettings.announcementEnabled &&
+            trimmedText.length > 0 &&
+            dismissedAnnouncement !== trimmedText;
+          if (!showBanner) return null;
+          return (
+            <div
+              role="status"
+              aria-label={t('announcementLabel')}
+              className="mb-5 flex items-start gap-3 rounded-xl border border-[var(--accent)]/40 bg-[var(--accent)]/10 px-4 py-3 text-sm text-[var(--ink-main)]"
+            >
+              <Megaphone className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent)]" aria-hidden="true" />
+              <div className="min-w-0 flex-1">
+                <span className="sr-only">{t('announcementLabel')}: </span>
+                <p className="break-words whitespace-pre-line leading-relaxed">{trimmedText}</p>
+              </div>
+              <button
+                type="button"
+                aria-label={t('announcementDismiss')}
+                onClick={() => {
+                  setDismissedAnnouncement(trimmedText);
+                  try {
+                    window.localStorage.setItem(ANNOUNCEMENT_DISMISS_KEY, trimmedText);
+                  } catch {
+                    // Ignore storage errors
+                  }
+                }}
+                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--ink-muted)] transition-colors hover:bg-black/10 hover:text-[var(--ink-main)] dark:hover:bg-white/10"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+          );
+        })()}
+
         <div
           key={view}
           className={slideDir === 'back' ? 'page-slide-left' : 'page-slide-right'}
@@ -1432,8 +1535,9 @@ function AppContent() {
               onBack={() => navigateTo('hub')}
               autoPlayEnabled={autoPlayEnabled}
               autoPlayDelayMs={autoPlayDelayMs}
+              autoPlayDepth={autoPlayDepth}
               onToggleAutoPlay={(enabled) => {
-                if (!isAdmin) return;
+                if (!canUseAutoPlay) return;
                 if (!enabled) {
                   cancelPendingEngine();
                   setIsAiThinking(false);
@@ -1443,25 +1547,26 @@ function AppContent() {
                 setAutoPlayEnabled(enabled);
               }}
               onChangeAutoPlayDelay={setAutoPlayDelayMs}
+              onChangeAutoPlayDepth={setAutoPlayDepth}
               onStepBestMove={handleStepBestMove}
               onOpenSimulator={() => navigateTo('simulator')}
             />
-          ) : appSettings.maintenanceMode && !isAdmin ? (
+          ) : appSettings.maintenanceMode && !canUseAutoPlay ? (
             <section className="mx-auto max-w-lg rounded-2xl border border-amber-500/40 bg-[var(--bg-surface)] p-8 text-center">
               <h1 className="font-display text-2xl font-bold text-[var(--ink-main)]">
-                Mode Maintenance Aktif
+                {t('maintenanceTitle')}
               </h1>
-              <p className="mt-2 text-sm text-[var(--ink-muted)]">
+              <p className="mt-2 break-words whitespace-pre-line text-sm text-[var(--ink-muted)]">
                 {appSettings.announcementEnabled && appSettings.announcementText.trim()
-                  ? appSettings.announcementText
-                  : 'Aplikasi sedang dalam pemeliharaan sementara. Silakan kembali beberapa saat lagi.'}
+                  ? appSettings.announcementText.trim()
+                  : t('maintenanceDefaultMsg')}
               </p>
               <button
                 type="button"
                 onClick={() => navigateTo('hub')}
                 className="mt-6 inline-flex min-h-[42px] items-center justify-center rounded-lg bg-[var(--accent)] px-5 text-sm font-semibold text-[var(--accent-fg)] transition-colors hover:bg-[var(--accent-hover)]"
               >
-                Kembali ke Lobby
+                {t('backToLobby')}
               </button>
             </section>
           ) : view === 'lobby' ? (
@@ -1469,6 +1574,21 @@ function AppContent() {
               initialRoomCode={initialRoomCode}
               initialTab={pvpStartTab}
               onOpenAccount={() => setAccountOpen(true)}
+              autoPlayEnabled={autoPlayEnabled}
+              autoPlayDelayMs={autoPlayDelayMs}
+              autoPlayDepth={autoPlayDepth}
+              onToggleAutoPlay={(enabled) => {
+                if (!canUseAutoPlay) return;
+                if (!enabled) {
+                  cancelPendingEngine();
+                  setIsAiThinking(false);
+                  setIsAnimating(false);
+                  setActiveAnim(null);
+                }
+                setAutoPlayEnabled(enabled);
+              }}
+              onChangeAutoPlayDelay={setAutoPlayDelayMs}
+              onChangeAutoPlayDepth={setAutoPlayDepth}
             />
           ) : (
             <div className="space-y-6">
@@ -1479,9 +1599,7 @@ function AppContent() {
                   {t('simTitle')}
                 </h1>
                 <p className="mt-1 text-sm text-[var(--ink-muted)]">
-                  {lang === 'en'
-                    ? 'Interactive chess simulator with Boss Denia, Move Quality Badges, Opening Book, and AI Coach.'
-                    : 'Simulator catur interaktif lengkap dengan Boss Denia, Move Quality Badges, Opening Book, dan AI Coach.'}
+                  {t('simSubtitleClean')}
                 </p>
               </div>
 
@@ -1613,7 +1731,7 @@ function AppContent() {
                     </span>
                     <span className="text-[var(--ink-muted)]">·</span>
                     <span className="font-medium text-[var(--ink-muted)]">
-                      Adaptive Playstyle • Unpredictable
+                      {t('deniaAdaptiveSub')}
                     </span>
                   </div>
                   <p className="text-sm leading-relaxed text-[var(--ink-main)]">
@@ -1708,27 +1826,28 @@ function AppContent() {
             <div className="grid grid-cols-1 items-start gap-7 lg:grid-cols-[minmax(0,532px)_minmax(0,1fr)]">
               {/* Left: Chess board stage */}
               <section aria-label="Papan catur dan batang evaluasi" className="space-y-2 lg:sticky lg:top-24">
-                {isAdmin && autoPlayEnabled && (
-                  <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-400/50 bg-purple-950/90 px-3 py-1.5 text-xs font-bold text-amber-200 shadow-sm">
-                    <span className="inline-flex items-center gap-1.5">
-                      <Bot className="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />
-                      AUTO-PLAY AKTIF ({autoPlayDelayMs}ms)
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        cancelPendingEngine();
-                        setIsAiThinking(false);
-                        setIsAnimating(false);
-                        setActiveAnim(null);
-                        setAutoPlayEnabled(false);
-                      }}
-                      className="rounded border border-amber-300/40 px-2 py-0.5 text-[10px] font-semibold text-amber-100 hover:bg-purple-800"
-                    >
-                      Hentikan
-                    </button>
-                  </div>
-                )}
+                <AdminAutoPlayBar
+                  isAdmin={isAdmin}
+                  userUid={user?.uid}
+                  enabled={autoPlayEnabled}
+                  delayMs={autoPlayDelayMs}
+                  depth={autoPlayDepth}
+                  onToggle={(enabled) => {
+                    if (!canUseAutoPlay) return;
+                    if (!enabled) {
+                      cancelPendingEngine();
+                      setIsAiThinking(false);
+                      setIsAnimating(false);
+                      setActiveAnim(null);
+                    }
+                    setAutoPlayEnabled(enabled);
+                  }}
+                  onChangeDelay={setAutoPlayDelayMs}
+                  onChangeDepth={setAutoPlayDepth}
+                  onStepBestMove={handleStepBestMove}
+                  stepDisabled={isGameOver || isBusy}
+                  hintKey="autoPlaySimHint"
+                />
 
                 <FlipBoardStage flipped={flipped} onFlippingChange={setIsBoardFlipping}>
                   {(displayFlipped, isFlipping) => (

@@ -64,8 +64,9 @@ import {
   type FirestoreConnectionState,
 } from '../lib/pvpFirestore';
 import type { PublicRoomState, RoomChatEntry, SeatRole } from '../lib/pvpLobbyLogic';
-import { useAuth } from '../contexts/AuthContext';
+import { useAuth, PRIMARY_ADMIN_UID } from '../contexts/AuthContext';
 import { useLanguage } from '../contexts/LanguageContext';
+import { AdminAutoPlayBar, type AutoPlayDelayMs, type AutoPlayDepth } from './AdminPanel';
 import { ChessBoard, type ActiveAnimation } from './ChessBoard';
 import { FlipBoardStage } from './FlipBoardStage';
 import { ScoresheetPanel } from './ScoresheetPanel';
@@ -83,6 +84,12 @@ interface LobbyViewProps {
   initialRoomCode?: string;
   initialTab?: LobbyTab;
   onOpenAccount: () => void;
+  autoPlayEnabled?: boolean;
+  autoPlayDelayMs?: AutoPlayDelayMs;
+  autoPlayDepth?: AutoPlayDepth;
+  onToggleAutoPlay?: (enabled: boolean) => void;
+  onChangeAutoPlayDelay?: (delayMs: AutoPlayDelayMs) => void;
+  onChangeAutoPlayDepth?: (depth: AutoPlayDepth) => void;
 }
 
 const SESSION_ROOM_KEY = 'chess_js_pvp_session';
@@ -118,9 +125,20 @@ type RoomRightTab = 'chat' | 'scoresheet';
 type RatedFilter = 'all' | 'rated' | 'casual';
 type TimeFilter = 'all' | TimeControl;
 
-export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount }: LobbyViewProps) {
-  const { authReady, user, profile, setLocalProfile } = useAuth();
+export function LobbyView({
+  initialRoomCode,
+  initialTab = 'rooms',
+  onOpenAccount,
+  autoPlayEnabled = false,
+  autoPlayDelayMs = 600,
+  autoPlayDepth = 4,
+  onToggleAutoPlay,
+  onChangeAutoPlayDelay,
+  onChangeAutoPlayDepth,
+}: LobbyViewProps) {
+  const { authReady, user, profile, isAdmin, setLocalProfile } = useAuth();
   const { t } = useLanguage();
+  const canUseAutoPlay = isAdmin || user?.uid === PRIMARY_ADMIN_UID;
 
   const timeControlLabel = useCallback(
     (tc: TimeControl): string => {
@@ -197,6 +215,29 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
   const [moveQualities, setMoveQualities] = useState<Record<number, MoveClassification>>({});
   const classifyTokenRef = useRef(0);
 
+  // Admin-only PvP Auto-Play guards (strictly runs only on admin's own turn)
+  const pvpAutoTimerRef = useRef<number | null>(null);
+  const pvpAutoReqIdRef = useRef(0);
+  const pvpAutoThinkingRef = useRef(false);
+  const [pvpAutoThinking, setPvpAutoThinking] = useState(false);
+  const sendMoveRef = useRef<(from: Square, to: Square, promotion?: PieceSymbol) => void>(() => {});
+  const autoPlayEnabledRef = useRef(autoPlayEnabled);
+  autoPlayEnabledRef.current = autoPlayEnabled;
+  const autoPlayDepthRef = useRef(autoPlayDepth);
+  autoPlayDepthRef.current = autoPlayDepth;
+  const canUseAutoPlayRef = useRef(canUseAutoPlay);
+  canUseAutoPlayRef.current = canUseAutoPlay;
+
+  const cancelPvpAutoPlay = useCallback(() => {
+    pvpAutoReqIdRef.current++;
+    pvpAutoThinkingRef.current = false;
+    setPvpAutoThinking(false);
+    if (pvpAutoTimerRef.current) {
+      window.clearTimeout(pvpAutoTimerRef.current);
+      pvpAutoTimerRef.current = null;
+    }
+  }, []);
+
   const playerNameRef = useRef(playerName);
   playerNameRef.current = playerName;
   const profileRef = useRef(profile);
@@ -208,8 +249,9 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
   useEffect(() => {
     return () => {
       if (botTimerRef.current) window.clearTimeout(botTimerRef.current);
+      cancelPvpAutoPlay();
     };
-  }, []);
+  }, [cancelPvpAutoPlay]);
 
   const schedulePvpMoveClassification = useCallback(
     (fenBefore: string, playedSan: string, historyAfter: string[]) => {
@@ -935,6 +977,7 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
 
   const handleLeaveRoom = () => {
     if (botTimerRef.current) window.clearTimeout(botTimerRef.current);
+    cancelPvpAutoPlay();
     classifyTokenRef.current++;
     setMoveQualities({});
     setBotThinking(false);
@@ -1054,6 +1097,104 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
       setErrorBanner(formatPvpFirestoreError(err, t('pvpErrMove')));
     });
   };
+  sendMoveRef.current = sendMove;
+
+  const handlePvpStepBestMove = useCallback(() => {
+    if (!canUseAutoPlayRef.current) return;
+    const roomNow = activeRoomRef.current;
+    if (!roomNow || roomNow.status !== 'playing') return;
+    if (seat !== 'w' && seat !== 'b') return;
+    if (roomNow.turn !== seat) return;
+    if (botThinking || isBoardFlipping || pvpAutoThinkingRef.current) return;
+
+    const reqId = ++pvpAutoReqIdRef.current;
+    pvpAutoThinkingRef.current = true;
+    setPvpAutoThinking(true);
+    if (pvpAutoTimerRef.current) window.clearTimeout(pvpAutoTimerRef.current);
+
+    pvpAutoTimerRef.current = window.setTimeout(() => {
+      pvpAutoTimerRef.current = null;
+      if (reqId !== pvpAutoReqIdRef.current || !mountedRef.current || !canUseAutoPlayRef.current) {
+        if (reqId === pvpAutoReqIdRef.current) {
+          pvpAutoThinkingRef.current = false;
+          setPvpAutoThinking(false);
+        }
+        return;
+      }
+      const latestRoom = activeRoomRef.current;
+      if (!latestRoom || latestRoom.status !== 'playing' || latestRoom.turn !== seat) {
+        pvpAutoThinkingRef.current = false;
+        setPvpAutoThinking(false);
+        return;
+      }
+      const depth = autoPlayDepthRef.current;
+      const maxMs = depth >= 6 ? 2600 : depth === 5 ? 1900 : depth === 4 ? 1200 : 700;
+      const maxNodes = depth >= 6 ? 180000 : depth === 5 ? 115000 : depth === 4 ? 65000 : 35000;
+      const res = getBestDeniaMove(latestRoom.fen, {
+        depth,
+        maxMs,
+        maxNodes,
+        history: latestRoom.history,
+        useOpeningBook: true,
+      });
+      if (reqId !== pvpAutoReqIdRef.current || !mountedRef.current) return;
+      pvpAutoThinkingRef.current = false;
+      setPvpAutoThinking(false);
+      if (!res) return;
+      sendMoveRef.current(res.move.from, res.move.to, res.move.promotion);
+    }, 35);
+  }, [seat, botThinking, isBoardFlipping]);
+
+  // Execute PvP Auto-Play strictly on admin's own turn
+  useEffect(() => {
+    if (!canUseAutoPlay || !autoPlayEnabled) {
+      cancelPvpAutoPlay();
+      return;
+    }
+    if (!activeRoom || activeRoom.status !== 'playing') {
+      cancelPvpAutoPlay();
+      return;
+    }
+    if (seat !== 'w' && seat !== 'b') return;
+    if (activeRoom.turn !== seat || botThinking || isBoardFlipping || pvpAutoThinkingRef.current) {
+      return;
+    }
+
+    if (pvpAutoTimerRef.current) window.clearTimeout(pvpAutoTimerRef.current);
+    pvpAutoTimerRef.current = window.setTimeout(() => {
+      pvpAutoTimerRef.current = null;
+      if (
+        mountedRef.current &&
+        canUseAutoPlayRef.current &&
+        autoPlayEnabledRef.current &&
+        activeRoomRef.current?.status === 'playing' &&
+        activeRoomRef.current.turn === seat &&
+        !pvpAutoThinkingRef.current
+      ) {
+        handlePvpStepBestMove();
+      }
+    }, autoPlayDelayMs);
+
+    return () => {
+      if (pvpAutoTimerRef.current) {
+        window.clearTimeout(pvpAutoTimerRef.current);
+        pvpAutoTimerRef.current = null;
+      }
+    };
+  }, [
+    canUseAutoPlay,
+    autoPlayEnabled,
+    autoPlayDelayMs,
+    activeRoom?.id,
+    activeRoom?.status,
+    activeRoom?.turn,
+    activeRoom?.history.length,
+    seat,
+    botThinking,
+    isBoardFlipping,
+    cancelPvpAutoPlay,
+    handlePvpStepBestMove,
+  ]);
 
   const handleResign = () => {
     if (!activeRoom || !user?.uid) return;
@@ -2016,13 +2157,13 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
               <div className="flex items-center gap-2.5 text-[var(--ink-main)]">
                 <Clock className="h-4 w-4 shrink-0 text-[var(--accent)]" aria-hidden="true" />
                 <span className="font-semibold">
-                  Mencari lawan...{' '}
+                  {t('pvpFindingOpponent')}{' '}
                   <span className="font-mono text-[var(--accent)] tabular-nums">
                     {formatCountdown(waitSecondsLeft)}
                   </span>
                 </span>
                 <span className="hidden text-xs text-[var(--ink-muted)] sm:inline">
-                  (Otomatis lawan Bot setara {activeRoom.rated ? '· Ranked ELO' : '· Casual'})
+                  ({t('pvpAutoBotNote')} {activeRoom.rated ? '· Ranked ELO' : `· ${t('pvpCasual')}`})
                 </span>
               </div>
               <button
@@ -2031,7 +2172,7 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
                 className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3.5 text-xs font-bold text-[var(--accent-fg)] transition-colors hover:bg-[var(--accent-hover)]"
               >
                 <Bot className="h-4 w-4" aria-hidden="true" />
-                Lawan Bot Sekarang
+                {t('pvpPlayBotNow')}
               </button>
             </div>
           )}
@@ -2079,7 +2220,26 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
 
           <div className="grid grid-cols-1 items-start gap-7 lg:grid-cols-[minmax(0,532px)_minmax(0,1fr)]">
             {/* Live PvP Chessboard */}
-            <section aria-label={t('navPvpLong')}>
+            <section aria-label={t('navPvpLong')} className="space-y-2.5">
+              {canUseAutoPlay && onToggleAutoPlay && onChangeAutoPlayDelay && onChangeAutoPlayDepth && (
+                <AdminAutoPlayBar
+                  isAdmin={isAdmin}
+                  userUid={user?.uid}
+                  enabled={autoPlayEnabled}
+                  delayMs={autoPlayDelayMs}
+                  depth={autoPlayDepth}
+                  onToggle={(next) => {
+                    if (!next) cancelPvpAutoPlay();
+                    onToggleAutoPlay(next);
+                  }}
+                  onChangeDelay={onChangeAutoPlayDelay}
+                  onChangeDepth={onChangeAutoPlayDepth}
+                  onStepBestMove={handlePvpStepBestMove}
+                  stepDisabled={activeRoom.status !== 'playing' || !isMyTurn || pvpAutoThinking || isBoardFlipping}
+                  hintKey="autoPlayPvpHint"
+                />
+              )}
+
               <FlipBoardStage flipped={flipped} onFlippingChange={setIsBoardFlipping}>
                 {(displayFlipped, isFlipping) => (
                   <ChessBoard
@@ -2116,7 +2276,7 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
                     : 'border-[var(--border)] bg-[var(--bg-surface)] text-[var(--ink-main)]'
                 }`}
               >
-                <span>{botThinking ? 'Lawan sedang berpikir...' : statusHeadline}</span>
+                <span>{botThinking ? t('pvpBotThinking') : statusHeadline}</span>
                 {openingMatch && (
                   <span
                     title={openingMatch.description}
@@ -2164,7 +2324,7 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
                       </span>
                       {activeRoom.players.w && isBotUid(activeRoom.players.w.uid) && (
                         <span className="shrink-0 rounded border border-purple-500/40 bg-purple-500/15 px-1.5 py-0.5 text-[10px] font-bold text-purple-700 dark:text-purple-200">
-                          Bot
+                          {t('pvpBotBadge')}
                         </span>
                       )}
                     </div>
@@ -2215,7 +2375,7 @@ export function LobbyView({ initialRoomCode, initialTab = 'rooms', onOpenAccount
                       </span>
                       {activeRoom.players.b && isBotUid(activeRoom.players.b.uid) && (
                         <span className="shrink-0 rounded border border-purple-500/40 bg-purple-500/15 px-1.5 py-0.5 text-[10px] font-bold text-purple-700 dark:text-purple-200">
-                          Bot
+                          {t('pvpBotBadge')}
                         </span>
                       )}
                     </div>

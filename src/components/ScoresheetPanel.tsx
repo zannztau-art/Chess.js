@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import { Copy } from 'lucide-react';
 import { pairHistoryMoves } from '../lib/chessLogic';
 import type { MoveClassification } from '../lib/moveClassifier';
+import { useLanguage } from '../contexts/LanguageContext';
 
 interface ScoresheetPanelProps {
   history: string[];
@@ -36,6 +37,7 @@ export function ScoresheetPanel({
   onCopyPgn,
   onCopyFen,
 }: ScoresheetPanelProps) {
+  const { t } = useLanguage();
   const rows = pairHistoryMoves(history);
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -49,7 +51,7 @@ export function ScoresheetPanel({
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="font-display text-lg font-semibold text-[var(--ink-main)]">
-          Buku Skor (Notasi PGN)
+          {t('scoresheetTitle')}
         </h2>
         <div className="flex gap-2">
           <button
@@ -58,7 +60,7 @@ export function ScoresheetPanel({
             className="inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-3 text-xs font-semibold text-[var(--ink-main)] hover:bg-[var(--bg-inset)]"
           >
             <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-            Salin PGN
+            {t('scoresheetCopyPgn')}
           </button>
           <button
             type="button"
@@ -66,7 +68,7 @@ export function ScoresheetPanel({
             className="inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-3 text-xs font-semibold text-[var(--ink-main)] hover:bg-[var(--bg-inset)]"
           >
             <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-            Salin FEN
+            {t('scoresheetCopyFen')}
           </button>
         </div>
       </div>
@@ -77,7 +79,7 @@ export function ScoresheetPanel({
       >
         {rows.length === 0 ? (
           <p className="p-3 font-sans text-sm text-[var(--ink-muted)]">
-            Belum ada langkah. Klik bidak di papan, ketik kode, atau perintahkan chatbot.
+            {t('scoresheetEmpty')}
           </p>
         ) : (
           rows.map((row, i) => (

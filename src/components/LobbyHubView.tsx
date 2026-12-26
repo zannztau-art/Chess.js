@@ -6,7 +6,6 @@ import {
   Bot,
   ChevronRight,
   Clock,
-  Megaphone,
   Shield,
   Swords,
   Trophy,
@@ -77,17 +76,6 @@ export function LobbyHubView({
 
   return (
     <div className="space-y-8 py-2 sm:py-4">
-      {/* Live Admin Announcement Banner */}
-      {appSettings.announcementEnabled && appSettings.announcementText.trim() && (
-        <div
-          role="status"
-          className="flex items-start gap-3 rounded-xl border border-[var(--accent)]/35 bg-[var(--accent)]/10 px-4 py-3 text-sm text-[var(--ink-main)]"
-        >
-          <Megaphone className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent)]" aria-hidden="true" />
-          <p className="leading-relaxed">{appSettings.announcementText}</p>
-        </div>
-      )}
-
       {/* Live Maintenance Notice */}
       {appSettings.maintenanceMode && (
         <div
@@ -96,9 +84,7 @@ export function LobbyHubView({
         >
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
           <p className="leading-relaxed">
-            {isAdmin
-              ? 'Mode Maintenance sedang aktif. Sebagai Admin, Anda tetap dapat mengakses seluruh fitur dan menonaktifkannya lewat Admin Panel.'
-              : 'Aplikasi sedang dalam pemeliharaan sementara (Mode Maintenance). Silakan kembali beberapa saat lagi.'}
+            {isAdmin ? t('hubMaintenanceAdmin') : t('hubMaintenanceUser')}
           </p>
         </div>
       )}
@@ -119,7 +105,7 @@ export function LobbyHubView({
               className="mt-2 inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[var(--accent)]/40 bg-[var(--accent)]/10 px-3.5 text-xs font-bold text-[var(--accent)] transition-colors hover:bg-[var(--accent)] hover:text-[var(--accent-fg)]"
             >
               <Shield className="h-3.5 w-3.5" aria-hidden="true" />
-              Admin Panel
+              {t('hubAdminPanel')}
             </button>
           )}
         </div>
@@ -184,7 +170,7 @@ export function LobbyHubView({
       </section>
 
       {/* Two Primary Destinations: Simulator & PvP Online */}
-      <section aria-label="Dua fitur utama chess.js" className="grid grid-cols-1 gap-6 md:grid-cols-2">
+      <section aria-label={t('hubTwoFeaturesAria')} className="grid grid-cols-1 gap-6 md:grid-cols-2">
         {/* Destination 1: Simulator & AI */}
         <article className="flex flex-col justify-between rounded-2xl border border-[var(--border)] bg-[var(--bg-surface)] p-6 transition-colors hover:border-[var(--accent)] sm:p-7">
           <div className="space-y-5">
